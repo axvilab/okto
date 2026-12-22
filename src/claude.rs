@@ -384,20 +384,9 @@ fn nearly_spent(account: &str) -> Option<String> {
     const LITTLE_LEFT: u8 = 85;
 
     let limits = limits::known(&limits::path()).remove(account)?;
-    let today = jiff::Zoned::now().date();
-    let session = limits
-        .session
-        .map(|limit| ("5h", limit.percent, limit.resets_at(today)));
-    let week = limits.week.map(|limit| {
-        (
-            "7d",
-            limit.percent,
-            limit.resets_on(today, &status::WEEKDAYS),
-        )
-    });
-    let spent: Vec<String> = [session, week]
+    let limits = limits.told(&jiff::Zoned::now(), &status::WEEKDAYS);
+    let spent: Vec<String> = limits
         .into_iter()
-        .flatten()
         .filter(|(_, percent, _)| *percent >= LITTLE_LEFT)
         .map(|(name, percent, resets)| format!("{name} {percent}% → {resets}"))
         .collect();

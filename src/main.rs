@@ -589,6 +589,14 @@ fn show(
             KeyCode::Char(letter) => KeyCode::Char(input::latin(letter)),
             key => key,
         });
+        // A talk that was cut off can only be opened again or dropped: the rest has no button there, so no key either
+        let is_cut = day
+            .sessions
+            .get(picked)
+            .is_some_and(|session| session.is_cut);
+        let key = key.filter(|key| {
+            !(is_cut && matches!(key, KeyCode::Char('a' | 'e' | 'm' | 't' | 'v' | 'w' | 'y')))
+        });
         // In one column the arrows bring the picked talk back in sight
         if is_narrow && matches!(key, Some(KeyCode::Up | KeyCode::Down)) {
             down = 0;
@@ -1407,7 +1415,7 @@ fn draw_day(
             .unwrap_or(0);
         first_line(count, height.into(), end)
     };
-    if middle.width >= WIDE {
+    if frame.area().width >= WIDE {
         // The right one is read and written in, the left one only chosen from
         let columns = Layout::horizontal([Constraint::Fill(2), Constraint::Fill(3)]).spacing(1);
         let [left, right] = columns.areas(middle);

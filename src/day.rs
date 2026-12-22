@@ -11,7 +11,7 @@ use crate::alive::{self, Alive};
 use crate::emblem::{self, Mood};
 use crate::files;
 use crate::language::Texts;
-use crate::limits::Limits;
+use crate::limits::{self, Limits};
 use crate::look::{self, ALARM, CREAM, DUST, HONEY, LINE, MINT, SKIN, WATER, bold, color};
 use crate::session::{self, Session, State, Transcripts};
 use crate::spending::{Spending, Worked};
@@ -175,7 +175,7 @@ impl Day {
         let accounts: Vec<_> = limits
             .iter()
             .map(|(account, limits)| {
-                Line::from(limits_row(&account.label, limits, &texts.weekdays))
+                Line::from(limits::row(&account.label, limits, &texts.weekdays))
             })
             .collect();
         let card = if accounts.is_empty() {
@@ -442,41 +442,4 @@ fn changed(session: &Session, texts: &Texts) -> String {
     let at = jiff::Timestamp::try_from(session.changed).unwrap_or_default();
 
     time::human(at, jiff::Timestamp::now(), texts)
-}
-
-/// `main   5h ━━━━━━━━   2% → 19:50   7d ━━━━━━━━   8% → Tue 18:00`, every column in its place.
-pub fn limits_row(name: &str, limits: &Limits, weekdays: &[&str; 7]) -> Vec<Span<'static>> {
-    let today = jiff::Zoned::now().date();
-    let mut spans = vec![Span::styled(look::column(name, 10), bold(CREAM))];
-    let session = limits
-        .session
-        .as_ref()
-        .map(|limit| (limit, limit.resets_at(today), 5));
-    let week = limits
-        .week
-        .as_ref()
-        .map(|limit| (limit, limit.resets_on(today, weekdays), 9));
-    for (label, limit) in [("5h", session), ("7d", week)] {
-        let Some((limit, resets, columns)) = limit else {
-            continue;
-        };
-        let tone = match limit.percent {
-            0..60 => MINT,
-            60..85 => HONEY,
-            _ => ALARM,
-        };
-        let (full, rest) = look::bar(limit.percent.into(), 100, 8);
-        spans.extend([
-            Span::styled(format!("  {label} "), color(DUST)),
-            Span::styled(full, bold(tone)),
-            Span::styled(rest, color(LINE)),
-            Span::styled(format!("{:>4}%", limit.percent), bold(tone)),
-            Span::styled(
-                format!(" → {}", look::column(&resets, columns)),
-                color(DUST),
-            ),
-        ]);
-    }
-
-    spans
 }

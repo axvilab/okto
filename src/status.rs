@@ -5,15 +5,13 @@ use std::error::Error;
 use std::io::{self, Read};
 
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use serde::Deserialize;
 
 use crate::account::Account;
-use crate::day::limits_row;
 use crate::limits::{self, Limit, Limits};
-use crate::look::{self, ALARM, CREAM, DUST, HONEY, LINE, MINT, WATER, bold, color};
+use crate::look::{self, CREAM, DUST, HONEY, LINE, MINT, WATER, bold, color};
 
 /// What Claude Code tells: code.claude.com/docs/en/statusline. Anything may be missing.
 #[derive(Default, Deserialize)]
@@ -82,7 +80,7 @@ pub fn line(accounts: &[Account]) -> Result<Line<'static>, Box<dyn Error>> {
     let path = limits::path();
     let mut known = account.and_then(|account| limits::known(&path).remove(&account.name));
     if let (Some(account), Some(rates)) = (account, &told.rate_limits) {
-        let fresh = rates.limits(&TimeZone::system());
+        let fresh = rates.limits();
         // The day screen has them from here, without asking
         limits::note(&path, &account.name, &fresh)?;
         known = Some(fresh);
@@ -114,15 +112,12 @@ impl Cache {
 }
 
 impl Rates {
-    fn limits(&self, zone: &TimeZone) -> Limits {
+    fn limits(&self) -> Limits {
         let limit = |rate: &Option<Rate>| {
             let rate = rate.as_ref()?;
-            let resets = Timestamp::from_second(rate.resets_at)
-                .ok()?
-                .to_zoned(zone.clone());
             Some(Limit {
                 percent: percent(rate.used_percentage),
-                resets: resets.strftime("%b %-d, %-I:%M%P").to_string(),
+                resets: Timestamp::from_second(rate.resets_at).ok(),
             })
         };
 
@@ -136,16 +131,12 @@ impl Rates {
 
 fn drawn(told: &Told, account: Option<&str>, limits: Option<&Limits>) -> Line<'static> {
     let mut spans = match (account, limits) {
-        (Some(account), Some(limits)) => limits_row(account, limits, &WEEKDAYS),
+        (Some(account), Some(limits)) => limits::row(account, limits, &WEEKDAYS),
         (Some(account), None) => vec![Span::styled(account.to_owned(), bold(CREAM))],
         (None, _) => Vec::new(),
     };
     if let Some(used) = told.context_window.used_percentage.map(percent) {
-        let tone = match used {
-            0..60 => MINT,
-            60..85 => HONEY,
-            _ => ALARM,
-        };
+        let tone = look::tone(used);
         let (full, rest) = look::bar(used.into(), 100, 8);
         spans.extend([
             Span::styled("   context ", color(DUST)),
@@ -186,7 +177,6 @@ fn percent(number: f64) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use jiff::tz::TimeZone;
 
     use super::{Cache, Told, drawn};
 
@@ -197,12 +187,9 @@ mod tests {
                 "rate_limits":{"five_hour":{"used_percentage":8.2,"resets_at":1797961800},"seven_day":null},"new":1}"#,
         )
         .unwrap();
-        let limits = told
-            .rate_limits
-            .as_ref()
-            .unwrap()
-            .limits(&TimeZone::get("Europe/Kyiv").unwrap());
-        assert_eq!(limits.session.as_ref().unwrap().resets, "Dec 22, 7:50pm");
+        let limits = told.rate_limits.as_ref().unwrap().limits();
+        let resets = limits.session.as_ref().unwrap().resets.unwrap();
+        assert_eq!(resets.as_second(), 1_797_961_800);
         assert!(limits.week.is_none());
 
         let line = drawn(&told, Some("Work"), Some(&limits)).to_string();

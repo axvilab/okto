@@ -8,7 +8,6 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::text::{Line, Span};
 
 use crate::account::Account;
-use crate::day::limits_row;
 use crate::input::{self, Input};
 use crate::language::Texts;
 use crate::limits;
@@ -94,7 +93,7 @@ pub fn choose(
                 let mut left = vec![mark];
                 match known.get(&account.name) {
                     Some(limits) => {
-                        left.extend(limits_row(&account.label, limits, &texts.weekdays))
+                        left.extend(limits::row(&account.label, limits, &texts.weekdays))
                     }
                     None => left.push(Span::styled(account.label.clone(), bold(CREAM))),
                 }

@@ -285,6 +285,15 @@ pub fn plain(line: &str) -> String {
         .replace('\t', "    ")
 }
 
+/// The colour of how much is spent: calm, soon, nearly all.
+pub fn tone(percent: u8) -> Color {
+    match percent {
+        0..60 => MINT,
+        60..85 => HONEY,
+        _ => ALARM,
+    }
+}
+
 /// Stands before a row: the picked one is marked.
 pub fn mark(is_picked: bool) -> Span<'static> {
     Span::styled(if is_picked { "▌ " } else { "  " }, color(SKIN))

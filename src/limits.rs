@@ -6,8 +6,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use std::{io, thread};
 
-use jiff::Timestamp;
-use jiff::civil::{Date, DateTime};
+use jiff::civil::Date;
+use jiff::{Timestamp, Zoned};
+use ratatui::text::Span;
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +16,7 @@ use serde_json::Value;
 use crate::account::Account;
 use crate::claude;
 use crate::files;
+use crate::look::{self, CREAM, DUST, LINE, bold, color};
 
 /// Each asking starts Claude Code for a few seconds, so it isn't done often.
 const FRESH: Duration = Duration::from_secs(10 * 60);
@@ -30,55 +32,100 @@ pub struct Limits {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limit {
     pub percent: u8,
-    /// As Claude Code says it: `Dec 22, 7:50pm`.
-    pub resets: String,
+    pub resets: Option<Timestamp>,
 }
 
 impl Limit {
     /// `19:50`: the five hours never reach beyond tomorrow.
-    pub fn resets_at(&self, today: Date) -> String {
-        self.moment(today)
+    fn resets_at(&self, now: &Zoned) -> String {
+        self.in_zone(now)
             .map(|at| at.strftime("%H:%M").to_string())
             .unwrap_or_default()
     }
 
     /// `Tue 18:00`: in a week the day matters as much as the hour. Seven days ahead is a date, not to be taken for today.
-    pub fn resets_on(&self, today: Date, weekdays: &[&str; 7]) -> String {
-        let Some(at) = self.moment(today) else {
+    fn resets_on(&self, now: &Zoned, weekdays: &[&str; 7]) -> String {
+        let Some(at) = self.in_zone(now) else {
             return String::new();
         };
         let day = weekdays[usize::try_from(at.weekday().to_monday_zero_offset()).unwrap_or(0)];
-        if at.date() != today && at.weekday() == today.weekday() {
+        if at.date() != now.date() && at.weekday() == now.weekday() {
             return at.strftime("%d.%m").to_string();
         }
 
         format!("{day} {}", at.strftime("%H:%M"))
     }
 
-    /// `Dec 22, 7:50pm`, or `6pm` for today.
-    fn moment(&self, today: Date) -> Option<DateTime> {
-        const MONTHS: [&str; 12] = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ];
-
-        let when =
-            Regex::new(r"^(?:([A-Z][a-z]{2}) (\d+)(?:,| at) )?(\d+)(?::(\d+))?([ap]m)").ok()?;
-        let when = when.captures(&self.resets)?;
-        let hour = when[3].parse::<i8>().ok()? % 12 + if &when[5] == "pm" { 12 } else { 0 };
-        let minute = when
-            .get(4)
-            .map_or(Some(0), |minute| minute.as_str().parse().ok())?;
-        let mut date = today;
-        if let (Some(month), Some(day)) = (when.get(1), when.get(2)) {
-            let month =
-                i8::try_from(MONTHS.iter().position(|name| *name == month.as_str())? + 1).ok()?;
-            // In December a reset may be in January
-            let year = today.year() + i16::from(month < today.month());
-            date = Date::new(year, month, day.as_str().parse().ok()?).ok()?;
-        }
-
-        Some(date.at(hour, minute, 0, 0))
+    fn in_zone(&self, now: &Zoned) -> Option<Zoned> {
+        Some(self.resets?.to_zoned(now.time_zone().clone()))
     }
+}
+
+impl Limits {
+    /// Both limits with their names, and when each starts anew.
+    pub fn told(&self, now: &Zoned, weekdays: &[&str; 7]) -> Vec<(&'static str, u8, String)> {
+        let session = self.session.as_ref();
+        let week = self.week.as_ref();
+
+        [
+            session.map(|limit| ("5h", limit.percent, limit.resets_at(now))),
+            week.map(|limit| ("7d", limit.percent, limit.resets_on(now, weekdays))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+/// `main   5h ━━━━━━━━   2% → 19:50   7d ━━━━━━━━   8% → Tue 18:00`, every column in its place.
+pub fn row(name: &str, limits: &Limits, weekdays: &[&str; 7]) -> Vec<Span<'static>> {
+    let mut spans = vec![Span::styled(look::column(name, 10), bold(CREAM))];
+    for (label, percent, resets) in limits.told(&Zoned::now(), weekdays) {
+        let tone = look::tone(percent);
+        let (full, rest) = look::bar(percent.into(), 100, 8);
+        let columns = if label == "5h" { 5 } else { 9 };
+        spans.extend([
+            Span::styled(format!("  {label} "), color(DUST)),
+            Span::styled(full, bold(tone)),
+            Span::styled(rest, color(LINE)),
+            Span::styled(format!("{percent:>4}%"), bold(tone)),
+            Span::styled(
+                format!(" → {}", look::column(&resets, columns)),
+                color(DUST),
+            ),
+        ]);
+    }
+
+    spans
+}
+
+/// What Claude Code says: `Dec 22, 7:50pm`, or `6pm` for today.
+fn moment(text: &str, now: &Zoned) -> Option<Timestamp> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+
+    let when = Regex::new(r"^(?:([A-Z][a-z]{2}) (\d+)(?:,| at) )?(\d+)(?::(\d+))?([ap]m)").ok()?;
+    let when = when.captures(text)?;
+    let hour = when[3].parse::<i8>().ok()? % 12 + if &when[5] == "pm" { 12 } else { 0 };
+    let minute = when
+        .get(4)
+        .map_or(Some(0), |minute| minute.as_str().parse().ok())?;
+    let today = now.date();
+    let mut date = today;
+    if let (Some(month), Some(day)) = (when.get(1), when.get(2)) {
+        let month =
+            i8::try_from(MONTHS.iter().position(|name| *name == month.as_str())? + 1).ok()?;
+        // In December a reset may be in January
+        let year = today.year() + i16::from(month < today.month());
+        date = Date::new(year, month, day.as_str().parse().ok()?).ok()?;
+    }
+
+    let at = date
+        .at(hour, minute, 0, 0)
+        .to_zoned(now.time_zone().clone());
+
+    Some(at.ok()?.timestamp())
 }
 
 /// What is known, by the account's name, and the newer that is on its way.
@@ -154,7 +201,7 @@ fn ask(account: &Account) -> io::Result<Limits> {
         .current_dir(std::env::temp_dir())
         .output()?;
     let answer: Value = serde_json::from_slice(&output.stdout)?;
-    let limits = told(answer["result"].as_str().unwrap_or_default());
+    let limits = read(answer["result"].as_str().unwrap_or_default(), &Zoned::now());
     if limits.session.is_none() && limits.week.is_none() {
         return Err(io::Error::other("the answer says nothing about limits"));
     }
@@ -163,7 +210,7 @@ fn ask(account: &Account) -> io::Result<Limits> {
 }
 
 /// `Current session: 2% used · 19m of 5h · resets Dec 22, 7:50pm (Europe/Kyiv)`
-fn told(answer: &str) -> Limits {
+fn read(answer: &str, now: &Zoned) -> Limits {
     let limit = |name: &str| {
         let line = answer.lines().find(|line| line.starts_with(name))?;
         let line = Regex::new(r"(\d+)% used(?:.*resets ([^(]+))?")
@@ -172,15 +219,12 @@ fn told(answer: &str) -> Limits {
 
         Some(Limit {
             percent: line[1].parse().ok()?,
-            resets: line
-                .get(2)
-                .map(|when| when.as_str().trim().to_owned())
-                .unwrap_or_default(),
+            resets: line.get(2).and_then(|when| moment(when.as_str(), now)),
         })
     };
 
     Limits {
-        at: Timestamp::now(),
+        at: now.timestamp(),
         session: limit("Current session"),
         week: limit("Current week (all models)").or_else(|| limit("Current week")),
     }
@@ -192,53 +236,62 @@ pub fn path() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Limit, told};
+    use jiff::Zoned;
+
+    use super::{Limit, moment, read};
+
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+    fn on(date: &str) -> Zoned {
+        format!("{date}T12:00[Europe/Kyiv]").parse().unwrap()
+    }
 
     #[test]
     fn the_limits_are_read_from_the_answer() {
-        let limits = told(
+        let now = on("2026-12-22");
+        let limits = read(
             "You are currently using your subscription\n\n\
              Current session: 2% used · 19m of 5h · resets Dec 22, 7:50pm (Europe/Kyiv)\n\
              Current week (all models): 8% used · day 7 of 7 · resets Dec 22, 6pm (Europe/Kyiv)\n\
              Current week (Fable): 0% used · resets Dec 22, 6pm (Europe/Kyiv)",
+            &now,
         );
 
-        let session = Limit {
-            percent: 2,
-            resets: "Dec 22, 7:50pm".to_owned(),
-        };
-        assert_eq!(limits.session, Some(session));
-        assert_eq!(limits.week.map(|week| week.percent), Some(8));
+        assert_eq!(
+            limits.told(&now, &DAYS),
+            [
+                ("5h", 2, "19:50".to_owned()),
+                ("7d", 8, "Tue 18:00".to_owned())
+            ]
+        );
+        assert_eq!(read("Not logged in", &now).session, None);
     }
 
     #[test]
     fn the_reset_is_told_shortly() {
-        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        let limit = |when: &str| Limit {
+        let now = on("2026-12-22");
+        let limit = |when: &str, now: &Zoned| Limit {
             percent: 0,
-            resets: when.to_owned(),
+            resets: moment(when, now),
         };
-        let today = "2026-12-22".parse().unwrap();
+        let at = |when: &str| limit(when, &now).resets_at(&now);
+        let day = |when: &str| limit(when, &now).resets_on(&now, &DAYS);
 
-        assert_eq!(limit("Dec 22, 7:50pm").resets_at(today), "19:50");
-        assert_eq!(limit("Dec 22, 12am").resets_at(today), "00:00");
-        assert_eq!(limit("6pm").resets_at(today), "18:00");
-        assert_eq!(limit("some day").resets_at(today), "");
-        assert_eq!(limit("Dec 22, 6pm").resets_on(today, &DAYS), "Tue 18:00");
-        assert_eq!(limit("Dec 25, 2am").resets_on(today, &DAYS), "Fri 02:00");
+        assert_eq!(at("Dec 22, 12am"), "00:00");
+        assert_eq!(at("6pm"), "18:00");
+        assert_eq!(at("some day"), "");
+        assert_eq!(day("Dec 25, 2am"), "Fri 02:00");
+        assert_eq!(day("Dec 29, 6pm"), "29.12", "not today");
+        let late = on("2026-12-28");
         assert_eq!(
-            limit("Dec 29, 6pm").resets_on(today, &DAYS),
-            "29.12",
-            "not today"
-        );
-        assert_eq!(
-            limit("Jan 2, 6pm").resets_on("2026-12-28".parse().unwrap(), &DAYS),
+            limit("Jan 2, 6pm", &late).resets_on(&late, &DAYS),
             "Sat 18:00"
         );
-    }
-
-    #[test]
-    fn an_answer_without_limits_has_none() {
-        assert_eq!(told("Not logged in").session, None);
+        let told_yesterday = limit("6pm", &now);
+        assert_eq!(
+            told_yesterday.resets_on(&on("2026-12-23"), &DAYS),
+            "Tue 18:00",
+            "the day it was told about, whenever it is read"
+        );
     }
 }

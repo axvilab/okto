@@ -14,10 +14,9 @@ use ratatui::{DefaultTerminal, Frame};
 use serde::{Deserialize, Serialize};
 
 use crate::account::Account;
-use crate::day::limits_row;
 use crate::input::{self, Input};
 use crate::language::Texts;
-use crate::limits::Limits;
+use crate::limits::{self, Limits};
 use crate::look::{self, CREAM, DUST, HONEY, MINT, SKIN, bold, color};
 use crate::{WAIT, browse, screen, session, time};
 
@@ -260,7 +259,7 @@ fn draw(
             let mark = look::mark(at == account);
             let mut spans = vec![mark];
             match limits.get(&one.name) {
-                Some(limits) => spans.extend(limits_row(&one.label, limits, &texts.weekdays)),
+                Some(limits) => spans.extend(limits::row(&one.label, limits, &texts.weekdays)),
                 None => spans.push(Span::styled(one.label.clone(), bold(CREAM))),
             }
             look::picked(Line::from(spans), at == account)
