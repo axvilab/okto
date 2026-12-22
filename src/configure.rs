@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
-use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
+use ratatui::{DefaultTerminal, Frame};
 
 use crate::account::{self, Account};
 use crate::claude::{self, Login};
@@ -23,6 +23,8 @@ use crate::settings::Settings;
 use crate::sharing::{self, THINGS, Thing};
 use crate::start::{self, Rule};
 use crate::{BEAT, first_line, hand_over, keeping, screen, scrolled};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// Two columns from this width on.
 const WIDE: u16 = 120;
@@ -53,52 +55,129 @@ pub fn show(
     terminal: &mut DefaultTerminal,
     accounts: &mut Vec<Account>,
     settings: &mut Settings,
-) -> Result<(), Box<dyn Error>> {
-    let mut picked = 0_usize;
-    let mut typing: Option<Typing> = None;
-    let mut logins = HashMap::new();
-    let mut coming = ask_logins(accounts);
-
-    let mut is_wrong = false;
-    let mut remembered = Memory::open(&Memory::path())?
-        .count_before(jiff::Timestamp::UNIX_EPOCH)?
-        .1;
-    let mut action = 0_usize;
-    let mut rules = settings.rules.clone().unwrap_or_default();
-    rules.sort_by(|a, b| a.path.cmp(&b.path));
+) -> Result<()> {
+    let mut screen = SettingsScreen::new(accounts, settings)?;
 
     loop {
-        logins.extend(coming.try_iter());
-        let texts = Texts::of(settings.language.as_deref());
-        // One account has nobody to share with
-        let common: &[Thing] = if accounts.len() > 1 { &THINGS } else { &[] };
-        let rows: Vec<Row> = (0..accounts.len())
+        screen.logins.extend(screen.coming.try_iter());
+        let rows = screen.rows();
+        screen.picked = screen.picked.min(rows.len() - 1);
+        let row = rows[screen.picked];
+        let actions = screen.actions(row);
+        screen.action = screen.action.min(actions.len().saturating_sub(1));
+        terminal.draw(|frame| screen.draw(frame, row, &actions))?;
+
+        let Some(input) = input::next(BEAT)? else {
+            continue;
+        };
+        let Some(key) = screen.key_of(input) else {
+            continue;
+        };
+        if screen.typing.is_some() {
+            screen.type_key(terminal, key, row)?;
+            continue;
+        }
+        let is_button = matches!(input, Input::Press(_));
+        let Some(key) = screen.walk(key, &actions, is_button) else {
+            continue;
+        };
+        if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
+            return Ok(());
+        }
+        screen.act(terminal, key, row)?;
+    }
+}
+
+struct SettingsScreen<'okto> {
+    accounts: &'okto mut Vec<Account>,
+    settings: &'okto mut Settings,
+    /// Whose each folder is, by its path.
+    rules: Vec<Rule>,
+    logins: HashMap<String, Login>,
+    /// The logins that are still being asked for.
+    coming: Receiver<(String, Login)>,
+    /// How many messages Okto remembers.
+    remembered: i64,
+    picked: usize,
+    /// The button of the picked row.
+    action: usize,
+    typing: Option<Typing>,
+    /// There is no such folder as was typed.
+    is_wrong: bool,
+}
+
+impl<'okto> SettingsScreen<'okto> {
+    fn new(accounts: &'okto mut Vec<Account>, settings: &'okto mut Settings) -> Result<Self> {
+        let mut rules = settings.rules.clone().unwrap_or_default();
+        rules.sort_by(|a, b| a.path.cmp(&b.path));
+
+        Ok(Self {
+            logins: HashMap::new(),
+            coming: ask_logins(accounts),
+            remembered: count(&Memory::open(&Memory::path())?)?,
+            accounts,
+            settings,
+            rules,
+            picked: 0,
+            action: 0,
+            typing: None,
+            is_wrong: false,
+        })
+    }
+
+    fn texts(&self) -> &'static Texts {
+        Texts::of(self.settings.language.as_deref())
+    }
+
+    /// One account has nobody to share with.
+    fn common(&self) -> &'static [Thing] {
+        if self.accounts.len() > 1 {
+            &THINGS
+        } else {
+            &[]
+        }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let accounts = self.accounts.len();
+        let common = self.common();
+
+        (0..accounts)
             .map(Row::Account)
             .chain([Row::AddAccount])
-            .chain((0..accounts.len()).map(Row::Keeping))
+            .chain((0..accounts).map(Row::Keeping))
             .chain([Row::Remembering, Row::Versions])
             .chain(common.iter().copied().map(Row::Common))
             .chain((!common.is_empty()).then_some(Row::Plugins))
             .chain((0..=LANGUAGES.len()).map(Row::Language))
-            .chain((0..rules.len()).map(Row::Rule))
+            .chain((0..self.rules.len()).map(Row::Rule))
             .chain([Row::AddRule])
-            .collect();
-        picked = picked.min(rows.len() - 1);
-        // The folders stand last
-        let folders = rows.len() - rules.len() - 1;
-        let row = rows[picked];
-        let actions = if typing.is_some() {
-            Vec::new()
-        } else {
-            actions(row, accounts, texts)
-        };
-        action = action.min(actions.len().saturating_sub(1));
-        let hint = match (&typing, row) {
-            (Some(_), _) if is_wrong => texts.no_such_folder,
+            .collect()
+    }
+
+    /// The first row of the folders: they stand last, in a column of their own when there is room.
+    fn folders(&self) -> usize {
+        self.rows().len() - self.rules.len() - 1
+    }
+
+    fn actions(&self, row: Row) -> Vec<(&'static str, KeyCode)> {
+        if self.typing.is_some() {
+            return Vec::new();
+        }
+
+        actions(row, self.accounts, self.texts())
+    }
+
+    fn hint(&self, row: Row) -> String {
+        let texts = self.texts();
+        let hint = match (&self.typing, row) {
+            (Some(_), _) if self.is_wrong => texts.no_such_folder,
             (Some(Typing::Folder(_)), _) => texts.type_a_folder,
             (Some(_), _) => texts.type_a_name,
-            (None, Row::Account(_)) if action == 1 => texts.say_sign_in,
-            (None, Row::Account(0)) => &format!("{}. {}", texts.say_rename, texts.say_main),
+            (None, Row::Account(_)) if self.action == 1 => texts.say_sign_in,
+            (None, Row::Account(0)) => {
+                return format!("{}. {}", texts.say_rename, texts.say_main);
+            }
             (None, Row::Account(_)) => texts.say_rename,
             (None, Row::AddAccount) => texts.add_account_hint,
             (None, Row::Keeping(_)) => texts.keeping_keys,
@@ -106,314 +185,371 @@ pub fn show(
             (None, Row::Versions) => texts.say_versions,
             (None, Row::Common(_)) => texts.say_sharing,
             (None, Row::Plugins) => texts.say_plugins,
-            (None, Row::Rule(_)) if action == 1 => texts.say_take_away,
+            (None, Row::Rule(_)) if self.action == 1 => texts.say_take_away,
             (None, Row::Rule(_)) => texts.say_rule,
             (None, Row::AddRule) => texts.add_rule_hint,
             (None, Row::Language(_)) => "",
         };
-        terminal.draw(|frame| {
-            let [top, middle, bottom] = screen(frame, 2);
-            let line = Line::styled(
-                format!("  {hint}"),
-                color(if typing.is_some() { HONEY } else { CREAM }),
-            );
-            frame.render_widget(line, top);
 
-            let names: Vec<String> = actions.iter().map(|(name, _)| (*name).to_owned()).collect();
-            let keys: Vec<KeyCode> = actions.iter().map(|(_, key)| *key).collect();
-            let is_wide = middle.width >= WIDE;
-            let columns = if is_wide {
-                Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
-                    .spacing(1)
-                    .split(middle)
-                    .to_vec()
-            } else {
-                vec![middle]
-            };
-            for (at, area) in columns.iter().enumerate() {
-                let width = usize::from(area.width);
-                let shown = Shown {
-                    row,
-                    typing: typing.as_ref(),
-                    width,
-                    texts,
-                };
-                let own = [
-                    (accounts_card(accounts, &logins, &shown), accounts.len() + 1),
-                    (keeping_card(accounts, &shown), accounts.len()),
-                    (remembering_card(settings, remembered, &shown), 1),
-                    (versions_card(settings, &shown), 1),
-                    (
-                        common_card(accounts, common, &shown),
-                        common.len() + usize::from(!common.is_empty()),
-                    ),
-                    (languages_card(settings, &shown), LANGUAGES.len() + 1),
-                ];
-                let folder_card = (rules_card(&rules, accounts, &shown), rules.len() + 1);
-                let (cards, mut next) = match (is_wide, at) {
-                    (true, 0) => (own.to_vec(), 0),
-                    (true, _) => (vec![folder_card], folders),
-                    (false, _) => (own.into_iter().chain([folder_card]).collect(), 0),
-                };
-                let (mut lines, mut whose) = (Vec::new(), Vec::new());
-                for (card, count) in cards {
-                    if card.is_empty() {
-                        continue;
-                    }
-                    lines.extend(card);
-                    whose.push(None);
-                    whose.extend((next..next + count).map(|at| Some(Input::Pick(at))));
-                    whose.push(None);
-                    next += count;
-                }
+        hint.to_owned()
+    }
 
-                let under = whose
-                    .iter()
-                    .position(|one| *one == Some(Input::Pick(picked)));
-                let under = under.filter(|_| !names.is_empty());
-                if let Some(at) = under {
-                    let mark = look::mark(true);
-                    let mut line = vec![mark.clone(), Span::raw("  ")];
-                    line.extend(look::buttons(&names, Some(action)));
-                    let inside = look::inside(width);
-                    let air = look::spread(vec![mark], Span::raw(""), inside, true);
-                    let rows = vec![
-                        air.clone(),
-                        look::spread(line, Span::raw(""), inside, true),
-                        air,
-                    ];
-                    lines.splice(
-                        at + 1..=at,
-                        look::card("", SKIN, "", rows, width)
-                            .into_iter()
-                            .skip(1)
-                            .take(3),
-                    );
-                    whose.splice(at + 1..=at, [Some(Input::Pick(picked)); 3]);
-                }
-                let end = whose
-                    .iter()
-                    .rposition(|one| *one == Some(Input::Pick(picked)))
-                    .unwrap_or(0);
-                let from = first_line(lines.len(), area.height.into(), end);
-                scrolled(frame, *area, lines, &whose, from);
-                let y = under
-                    .and_then(|at| (at + 2).checked_sub(from))
-                    .filter(|y| *y < usize::from(area.height));
-                if let Some(y) = y {
-                    input::buttons(
-                        frame,
-                        area.x + 6,
-                        area.y + u16::try_from(y).unwrap_or(0),
-                        &names,
-                        &keys,
-                    );
-                }
-            }
-            let keys = [
-                format!("↑↓ {}", texts.choose),
-                format!("←→ {}", texts.act),
-                format!("Enter {}", texts.press),
-                texts.back.to_owned(),
-            ];
-            input::keys(frame, bottom, &keys.each_ref().map(String::as_str));
-        })?;
+    fn draw(&self, frame: &mut Frame, row: Row, actions: &[(&str, KeyCode)]) {
+        let texts = self.texts();
+        let [top, middle, bottom] = screen(frame, 2);
+        let tone = if self.typing.is_some() { HONEY } else { CREAM };
+        frame.render_widget(
+            Line::styled(format!("  {}", self.hint(row)), color(tone)),
+            top,
+        );
 
-        let Some(input) = input::next(BEAT)? else {
-            continue;
-        };
-        let key = match input {
-            Input::Key(KeyCode::Char(letter)) if typing.is_none() => {
-                KeyCode::Char(input::latin(letter))
-            }
-            Input::Key(key) | Input::Press(key) => key,
-            Input::Paste => continue,
-            // While something is typed the rows stand still
-            Input::Pick(_) | Input::PickOther(_) if typing.is_some() => continue,
-            Input::Pick(at) | Input::PickOther(at) if at == picked => KeyCode::Enter,
-            Input::Pick(at) | Input::PickOther(at) => {
-                (picked, action) = (at, 0);
-                continue;
-            }
-        };
-        if let Some(what) = &mut typing {
-            is_wrong = false;
-            let is_folder = matches!(what, Typing::Folder(_));
-            let (Typing::Name(text) | Typing::NewAccount(text) | Typing::Folder(text)) = what;
-            match key {
-                KeyCode::Esc => typing = None,
-                KeyCode::Backspace => drop(text.pop()),
-                KeyCode::Tab if is_folder => *text = completed(text),
-                KeyCode::Char(letter) if is_folder || text.chars().count() < 16 => {
-                    text.push(letter)
-                }
-                KeyCode::Enter => match typing.take() {
-                    Some(Typing::Name(name)) => {
-                        if let Row::Account(at) = row {
-                            rename(&mut accounts[at], name.trim(), settings)?;
-                        }
-                    }
-                    Some(Typing::NewAccount(name)) => {
-                        add_account(terminal, accounts, name.trim(), settings)?;
-                        coming = ask_logins(accounts);
-                    }
-                    Some(Typing::Folder(text)) => {
-                        let path = typed_path(&text);
-                        if path.is_absolute() && path.is_dir() {
-                            let at = rules
-                                .iter()
-                                .position(|rule| rule.path == path)
-                                .unwrap_or_else(|| {
-                                    let at = rules.partition_point(|rule| rule.path < path);
-                                    rules.insert(
-                                        at,
-                                        Rule {
-                                            path,
-                                            account: accounts[0].name.clone(),
-                                        },
-                                    );
-                                    at
-                                });
-                            keep(&rules, settings)?;
-                            // The new one is picked, so that Enter gives it its account at once
-                            picked = folders + at;
-                        } else {
-                            is_wrong = true;
-                            typing = Some(Typing::Folder(text));
-                        }
-                    }
-                    None => {}
-                },
-                _ => {}
-            }
-            continue;
+        if middle.width >= WIDE {
+            let halves = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).spacing(1);
+            let [left, right] = halves.areas(middle);
+            let cards = self.own_cards(&self.shown(row, left));
+            self.draw_column(frame, left, cards, 0, actions);
+            let cards = vec![self.folder_card(&self.shown(row, right))];
+            self.draw_column(frame, right, cards, self.folders(), actions);
+        } else {
+            let shown = self.shown(row, middle);
+            let mut cards = self.own_cards(&shown);
+            cards.push(self.folder_card(&shown));
+            self.draw_column(frame, middle, cards, 0, actions);
         }
 
-        let key = match key {
-            // The other column is next past the first and the last button
-            KeyCode::Left if action == 0 => {
-                if picked >= folders {
-                    picked = 0;
-                }
-                continue;
+        let keys = [
+            format!("↑↓ {}", texts.choose),
+            format!("←→ {}", texts.act),
+            format!("Enter {}", texts.press),
+            texts.back.to_owned(),
+        ];
+        input::keys(frame, bottom, &keys.each_ref().map(String::as_str));
+    }
+
+    fn shown(&self, row: Row, area: Rect) -> Shown<'_> {
+        Shown {
+            row,
+            typing: self.typing.as_ref(),
+            width: area.width.into(),
+            texts: self.texts(),
+        }
+    }
+
+    /// Every card but the folders, each with the number of its rows.
+    fn own_cards(&self, shown: &Shown) -> Vec<Card> {
+        let (accounts, settings) = (&self.accounts[..], &*self.settings);
+        let common = self.common();
+        let shared = common.len() + usize::from(!common.is_empty());
+
+        vec![
+            (
+                accounts_card(accounts, &self.logins, shown),
+                accounts.len() + 1,
+            ),
+            (keeping_card(accounts, shown), accounts.len()),
+            (remembering_card(settings, self.remembered, shown), 1),
+            (versions_card(settings, shown), 1),
+            (common_card(accounts, common, shown), shared),
+            (languages_card(settings, shown), LANGUAGES.len() + 1),
+        ]
+    }
+
+    fn folder_card(&self, shown: &Shown) -> Card {
+        let card = rules_card(&self.rules, self.accounts, shown);
+
+        (card, self.rules.len() + 1)
+    }
+
+    /// Cards one under another, their rows counted from `next`, and the buttons under the picked one.
+    fn draw_column(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        cards: Vec<Card>,
+        mut next: usize,
+        actions: &[(&str, KeyCode)],
+    ) {
+        let (mut lines, mut whose) = (Vec::new(), Vec::new());
+        for (card, count) in cards.into_iter().filter(|(card, _)| !card.is_empty()) {
+            lines.extend(card);
+            whose.push(None);
+            whose.extend((next..next + count).map(|at| Some(Input::Pick(at))));
+            whose.push(None);
+            next += count;
+        }
+
+        let picked = Some(Input::Pick(self.picked));
+        let names: Vec<String> = actions.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let under = whose.iter().position(|one| *one == picked);
+        let under = under.filter(|_| !names.is_empty());
+        if let Some(at) = under {
+            let rows = button_rows(&names, self.action, area.width.into());
+            lines.splice(at + 1..=at, rows);
+            whose.splice(at + 1..=at, [picked; 3]);
+        }
+        let end = whose.iter().rposition(|one| *one == picked).unwrap_or(0);
+        let from = first_line(lines.len(), area.height.into(), end);
+        scrolled(frame, area, lines, &whose, from);
+
+        let y = under
+            .and_then(|at| (at + 2).checked_sub(from))
+            .and_then(|y| u16::try_from(y).ok());
+        if let Some(y) = y.filter(|y| *y < area.height) {
+            let keys: Vec<KeyCode> = actions.iter().map(|(_, key)| *key).collect();
+            input::buttons(frame, area.x + 6, area.y + y, &names, &keys);
+        }
+    }
+
+    /// An input as a key. A click on a row picks it, on the picked one it is Enter.
+    fn key_of(&mut self, input: Input) -> Option<KeyCode> {
+        match input {
+            Input::Key(KeyCode::Char(letter)) if self.typing.is_none() => {
+                Some(KeyCode::Char(input::latin(letter)))
             }
-            KeyCode::Right if action + 1 >= actions.len() => {
-                if picked < folders {
-                    (picked, action) = (folders, 0);
-                }
-                continue;
+            Input::Key(key) | Input::Press(key) => Some(key),
+            Input::Paste => None,
+            // While something is typed the rows stand still
+            Input::Pick(_) | Input::PickOther(_) if self.typing.is_some() => None,
+            Input::Pick(at) | Input::PickOther(at) if at == self.picked => Some(KeyCode::Enter),
+            Input::Pick(at) | Input::PickOther(at) => {
+                (self.picked, self.action) = (at, 0);
+                None
             }
-            KeyCode::Left => {
-                action = action.saturating_sub(1);
-                continue;
-            }
-            KeyCode::Right => {
-                action += 1;
-                continue;
-            }
-            KeyCode::Up | KeyCode::Down => {
-                action = 0;
-                key
-            }
-            // The first button is what Enter does anyway
-            KeyCode::Enter if action > 0 && !matches!(input, Input::Press(_)) => {
-                actions.get(action).map_or(key, |(_, key)| *key)
-            }
-            _ => key,
+        }
+    }
+
+    fn type_key(&mut self, terminal: &mut DefaultTerminal, key: KeyCode, row: Row) -> Result<()> {
+        const LONGEST_NAME: usize = 16;
+
+        self.is_wrong = false;
+        let Some(typing) = &mut self.typing else {
+            return Ok(());
         };
+        let is_folder = matches!(typing, Typing::Folder(_));
+        let (Typing::Name(text) | Typing::NewAccount(text) | Typing::Folder(text)) = typing;
+        match key {
+            KeyCode::Esc => self.typing = None,
+            KeyCode::Backspace => drop(text.pop()),
+            KeyCode::Tab if is_folder => *text = completed(text),
+            KeyCode::Char(letter) if is_folder || text.chars().count() < LONGEST_NAME => {
+                text.push(letter)
+            }
+            KeyCode::Enter => self.finish_typing(terminal, row)?,
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn finish_typing(&mut self, terminal: &mut DefaultTerminal, row: Row) -> Result<()> {
+        match (self.typing.take(), row) {
+            (Some(Typing::Name(name)), Row::Account(at)) => {
+                rename(&mut self.accounts[at], name.trim(), self.settings)?;
+            }
+            (Some(Typing::NewAccount(name)), _) => {
+                add_account(terminal, self.accounts, name.trim(), self.settings)?;
+                self.coming = ask_logins(self.accounts);
+            }
+            (Some(Typing::Folder(text)), _) => self.add_folder(text)?,
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    /// The new one is picked, so that Enter gives it its account at once.
+    fn add_folder(&mut self, text: String) -> Result<()> {
+        let path = typed_path(&text);
+        if !path.is_absolute() || !path.is_dir() {
+            self.is_wrong = true;
+            self.typing = Some(Typing::Folder(text));
+            return Ok(());
+        }
+        let folders = self.folders();
+        let at = match self.rules.binary_search_by(|rule| rule.path.cmp(&path)) {
+            Ok(at) => at,
+            Err(at) => {
+                let account = self.accounts[0].name.clone();
+                self.rules.insert(at, Rule { path, account });
+                at
+            }
+        };
+        self.picked = folders + at;
+
+        self.keep_rules()
+    }
+
+    fn keep_rules(&mut self) -> Result<()> {
+        self.settings.rules = Some(self.rules.clone());
+
+        Ok(self.settings.write(&Settings::path())?)
+    }
+
+    /// The arrows go between the rows, the buttons and the columns. Gives the key when it means something else.
+    fn walk(
+        &mut self,
+        key: KeyCode,
+        actions: &[(&str, KeyCode)],
+        is_button: bool,
+    ) -> Option<KeyCode> {
+        let folders = self.folders();
+        match key {
+            KeyCode::Up => (self.picked, self.action) = (self.picked.saturating_sub(1), 0),
+            KeyCode::Down => (self.picked, self.action) = (self.picked + 1, 0),
+            KeyCode::Left if self.action > 0 => self.action -= 1,
+            KeyCode::Right if self.action + 1 < actions.len() => self.action += 1,
+            // The other column is next past the first and the last button
+            KeyCode::Left if self.picked >= folders => self.picked = 0,
+            KeyCode::Right if self.picked < folders => (self.picked, self.action) = (folders, 0),
+            KeyCode::Left | KeyCode::Right => {}
+            // The first button is what Enter does anyway
+            KeyCode::Enter if self.action > 0 && !is_button => {
+                return Some(actions.get(self.action).map_or(key, |(_, key)| *key));
+            }
+            _ => return Some(key),
+        }
+
+        None
+    }
+
+    fn act(&mut self, terminal: &mut DefaultTerminal, key: KeyCode, row: Row) -> Result<()> {
         match (key, row) {
-            (KeyCode::Esc | KeyCode::Char('q'), _) => return Ok(()),
-            (KeyCode::Up, _) => picked = picked.saturating_sub(1),
-            (KeyCode::Down, _) => picked += 1,
             (KeyCode::Char('l'), Row::Account(at)) => {
-                hand_over(terminal, || claude::sign_in(&accounts[at]))?;
-                coming = ask_logins(accounts);
+                hand_over(terminal, || claude::sign_in(&self.accounts[at]))?;
+                self.coming = ask_logins(self.accounts);
             }
             (KeyCode::Enter, Row::Account(at)) => {
-                typing = Some(Typing::Name(accounts[at].label.clone()))
+                self.typing = Some(Typing::Name(self.accounts[at].label.clone()));
             }
-            (KeyCode::Enter, Row::AddAccount) => typing = Some(Typing::NewAccount(String::new())),
+            (KeyCode::Enter, Row::AddAccount) => {
+                self.typing = Some(Typing::NewAccount(String::new()));
+            }
             (KeyCode::Enter, Row::Keeping(at)) => {
-                if let Some(days) = keeping::longer(keeping::days(&accounts[at])?) {
-                    keeping::keep(&accounts[at], days)?;
+                let account = &self.accounts[at];
+                if let Some(days) = keeping::longer(keeping::days(account)?) {
+                    keeping::keep(account, days)?;
                 }
             }
-            (KeyCode::Char('-'), Row::Keeping(at)) => {
-                if let Some(days) = keeping::shorter(keeping::days(&accounts[at])?) {
-                    let older = keeping::older(&accounts[at], days)?;
-                    let about = format!("{}. {}: {older}", texts.keep_shorter, texts.deleted_now);
-                    let yes = format!("{} → {}", accounts[at].label, texts.period(days));
-                    if confirm::ask(terminal, texts.ask_shorter, &about, &yes, texts)? {
-                        keeping::keep(&accounts[at], days)?;
-                    }
-                }
-            }
-            (KeyCode::Enter, Row::Common(thing)) => {
-                let (shared, all) = sharing::shared(thing, accounts);
-                let name = name_of(thing, texts);
-                let (about, yes) = if shared == all {
-                    (texts.ask_own, texts.make_own)
-                } else {
-                    (texts.ask_common, texts.make_common)
-                };
-                if confirm::ask(terminal, name, about, yes, texts)? {
-                    if shared == all {
-                        sharing::separate(thing, accounts)?
-                    } else {
-                        sharing::share(thing, accounts)?
-                    }
-                }
-            }
+            (KeyCode::Char('-'), Row::Keeping(at)) => self.keep_shorter(terminal, at)?,
+            (KeyCode::Enter, Row::Common(thing)) => self.share(terminal, thing)?,
             (KeyCode::Enter, Row::Remembering) => {
-                settings.remember = settings.remember.and_then(keeping::remember_longer);
-                settings.write(&Settings::path())?;
+                let longer = self.settings.remember.and_then(keeping::remember_longer);
+                self.settings.remember = longer;
+                self.settings.write(&Settings::path())?;
             }
-            (KeyCode::Char('-'), Row::Remembering) => {
-                if let Some(days) = keeping::remember_shorter(settings.remember) {
-                    let shorter = Settings {
-                        remember: Some(days),
-                        ..Settings::default()
-                    };
-                    let mut memory = Memory::open(&Memory::path())?;
-                    let moment = shorter.forgets_before().ok_or("the time is out of range")?;
-                    let about =
-                        format!("{}: {}", texts.forget_about, memory.count_before(moment)?.0);
-                    let yes = format!("Okto → {}", texts.period(days));
-                    if confirm::ask(terminal, texts.ask_forget, &about, &yes, texts)? {
-                        settings.remember = Some(days);
-                        settings.write(&Settings::path())?;
-                        memory.forget_before(moment)?;
-                        remembered = memory.count_before(jiff::Timestamp::UNIX_EPOCH)?.1;
-                    }
-                }
-            }
+            (KeyCode::Char('-'), Row::Remembering) => self.remember_shorter(terminal)?,
             (KeyCode::Enter, Row::Versions) => {
-                settings.is_quiet_about_versions = !settings.is_quiet_about_versions;
-                settings.write(&Settings::path())?;
+                self.settings.is_quiet_about_versions = !self.settings.is_quiet_about_versions;
+                self.settings.write(&Settings::path())?;
             }
             (KeyCode::Enter, Row::Rule(at)) => {
-                let now = accounts
-                    .iter()
-                    .position(|account| account.name == rules[at].account);
-                let next = now.map_or(0, |now| (now + 1) % accounts.len());
-                rules[at].account.clone_from(&accounts[next].name);
-                keep(&rules, settings)?;
+                let rule = &mut self.rules[at];
+                let mut accounts = self.accounts.iter();
+                let now = accounts.position(|account| account.name == rule.account);
+                let next = now.map_or(0, |now| (now + 1) % self.accounts.len());
+                rule.account.clone_from(&self.accounts[next].name);
+                self.keep_rules()?;
             }
             (KeyCode::Char('x') | KeyCode::Delete, Row::Rule(at)) => {
-                rules.remove(at);
-                keep(&rules, settings)?;
+                self.rules.remove(at);
+                self.keep_rules()?;
             }
             (KeyCode::Enter, Row::AddRule) => {
                 let here = std::env::current_dir()?;
-                typing = Some(Typing::Folder(start::shortly(&here)));
+                self.typing = Some(Typing::Folder(start::shortly(&here)));
             }
             (KeyCode::Enter, Row::Language(at)) => {
-                settings.language = at.checked_sub(1).map(|at| LANGUAGES[at].0.to_owned());
-                settings.write(&Settings::path())?;
+                let language = at.checked_sub(1).map(|at| LANGUAGES[at].0.to_owned());
+                self.settings.language = language;
+                self.settings.write(&Settings::path())?;
             }
             _ => {}
         }
+
+        Ok(())
     }
+
+    /// Claude Code deletes what is older at its next start, so it is asked about first.
+    fn keep_shorter(&self, terminal: &mut DefaultTerminal, at: usize) -> Result<()> {
+        let (account, texts) = (&self.accounts[at], self.texts());
+        let Some(days) = keeping::shorter(keeping::days(account)?) else {
+            return Ok(());
+        };
+        let older = keeping::older(account, days)?;
+        let about = format!("{}. {}: {older}", texts.keep_shorter, texts.deleted_now);
+        let yes = format!("{} → {}", account.label, texts.period(days));
+        if confirm::ask(terminal, texts.ask_shorter, &about, &yes, texts)? {
+            keeping::keep(account, days)?;
+        }
+
+        Ok(())
+    }
+
+    fn remember_shorter(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let texts = self.texts();
+        let Some(days) = keeping::remember_shorter(self.settings.remember) else {
+            return Ok(());
+        };
+        let shorter = Settings {
+            remember: Some(days),
+            ..Settings::default()
+        };
+        let moment = shorter.forgets_before().ok_or("the time is out of range")?;
+        let mut memory = Memory::open(&Memory::path())?;
+        let forgotten = memory.count_before(moment)?.0;
+        let about = format!("{}: {forgotten}", texts.forget_about);
+        let yes = format!("Okto → {}", texts.period(days));
+        if confirm::ask(terminal, texts.ask_forget, &about, &yes, texts)? {
+            self.settings.remember = Some(days);
+            self.settings.write(&Settings::path())?;
+            memory.forget_before(moment)?;
+            self.remembered = count(&memory)?;
+        }
+
+        Ok(())
+    }
+
+    fn share(&self, terminal: &mut DefaultTerminal, thing: Thing) -> Result<()> {
+        let texts = self.texts();
+        let (shared, all) = sharing::shared(thing, self.accounts);
+        let is_common = shared == all;
+        let (about, yes) = if is_common {
+            (texts.ask_own, texts.make_own)
+        } else {
+            (texts.ask_common, texts.make_common)
+        };
+        if !confirm::ask(terminal, name_of(thing, texts), about, yes, texts)? {
+            return Ok(());
+        }
+        if is_common {
+            sharing::separate(thing, self.accounts)?;
+        } else {
+            sharing::share(thing, self.accounts)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Lines of a card, and how many rows it has to pick from.
+type Card = (Vec<Line<'static>>, usize);
+
+/// All the messages Okto remembers.
+fn count(memory: &Memory) -> Result<i64> {
+    Ok(memory.count_before(jiff::Timestamp::UNIX_EPOCH)?.1)
+}
+
+/// The buttons of the picked row with air around them, inside the edges of its card.
+fn button_rows(names: &[String], action: usize, width: usize) -> Vec<Line<'static>> {
+    let mark = look::mark(true);
+    let inside = look::inside(width);
+    let mut line = vec![mark.clone(), Span::raw("  ")];
+    line.extend(look::buttons(names, Some(action)));
+    let line = look::spread(line, Span::raw(""), inside, true);
+    let air = look::spread(vec![mark], Span::raw(""), inside, true);
+    let card = look::card("", SKIN, "", vec![air.clone(), line, air], width);
+
+    card.into_iter().skip(1).take(3).collect()
 }
 
 /// What can be done with a row, by the keys that do it.
@@ -445,13 +581,6 @@ fn actions(row: Row, accounts: &[Account], texts: &Texts) -> Vec<(&'static str, 
         }
         Row::Plugins | Row::AddAccount | Row::AddRule | Row::Language(_) => Vec::new(),
     }
-}
-
-fn keep(rules: &[Rule], settings: &mut Settings) -> Result<(), Box<dyn Error>> {
-    settings.rules = Some(rules.to_vec());
-    settings.write(&Settings::path())?;
-
-    Ok(())
 }
 
 /// `~/work/` is a folder of the user's home.
@@ -507,11 +636,7 @@ struct Shown<'screen> {
 }
 
 /// Only the name on the screen changes: the folder, the rules and the limits keep the account's own one.
-fn rename(
-    account: &mut Account,
-    name: &str,
-    settings: &mut Settings,
-) -> Result<(), Box<dyn Error>> {
+fn rename(account: &mut Account, name: &str, settings: &mut Settings) -> Result<()> {
     if name.is_empty() || name == account.name {
         settings.names.remove(&account.name);
         account.label.clone_from(&account.name);
@@ -530,7 +655,7 @@ fn add_account(
     accounts: &mut Vec<Account>,
     label: &str,
     settings: &mut Settings,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<()> {
     let home = std::env::home_dir().ok_or("the home folder is unknown")?;
     let Some(mut account) = account::create(&home, label)? else {
         return Ok(());
