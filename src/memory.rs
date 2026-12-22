@@ -1,15 +1,16 @@
-//! What Okto remembers: every word said in the sessions, in one SQLite file an account, never leaving this machine.
+//! What Okto remembers: every word said in the sessions, of all accounts in one SQLite file that never leaves this machine.
 
 use std::collections::HashMap;
 use std::fs::{self, File, Permissions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::{env, error::Error};
 
 use jiff::Timestamp;
 use regex_lite::Regex;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 
 use crate::account::Account;
@@ -91,7 +92,8 @@ impl Memory {
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS meanings (
                  session TEXT NOT NULL, at TEXT NOT NULL, numbers BLOB NOT NULL, PRIMARY KEY (session, at)
-             ) WITHOUT ROWID;",
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS messages_by_time ON messages (at);",
         )?;
 
         Ok(Self { connection })
@@ -115,16 +117,7 @@ impl Memory {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let known: Option<i64> = self
-            .connection
-            .query_row(
-                "SELECT read_to FROM transcripts WHERE account = ?1 AND session = ?2",
-                [account, &session],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let mut at = u64::try_from(known.unwrap_or(0))?;
-        if fs::metadata(path)?.len() <= at {
+        if fs::metadata(path)?.len() <= read_to(&self.connection, account, &session)? {
             return Ok(0);
         }
 
@@ -134,9 +127,14 @@ impl Memory {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        // Another Okto, or the thread beside the screen, may learn the same talk right now: the place is asked for again
+        // once nobody else writes
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut at = read_to(&transaction, account, &session)?;
         let mut reader = BufReader::new(File::open(path)?);
         reader.seek(SeekFrom::Start(at))?;
-        let transaction = self.connection.transaction()?;
         let mut learned = 0;
         let mut line = Vec::new();
 
@@ -292,6 +290,15 @@ impl Memory {
         Ok(found)
     }
 
+    /// The number of the last message: the same one means that nothing was said since.
+    pub fn newest(&self) -> Result<Option<i64>> {
+        let newest = self
+            .connection
+            .query_row("SELECT max(id) FROM messages", [], |row| row.get(0))?;
+
+        Ok(newest)
+    }
+
     /// Talks whose meaning isn't kept yet, the latest first. The one still going on waits for the next question.
     pub fn unread_talks(&self) -> Result<Vec<Talk>> {
         let mut statement = self.connection.prepare(
@@ -302,12 +309,12 @@ impl Memory {
              ) ORDER BY session, id",
         )?;
         let messages = statement.query_map([], Message::from_row)?;
-        let mut talks = talks(messages.collect::<std::result::Result<_, _>>()?);
+        let talks = talks(messages.collect::<std::result::Result<_, _>>()?);
         let mut is_kept = self
             .connection
             .prepare("SELECT 1 FROM meanings WHERE session = ?1 AND at = ?2")?;
         let mut unread = Vec::new();
-        for talk in talks.drain(..) {
+        for talk in talks {
             if !is_kept.exists(params![talk.session, talk.at])? {
                 unread.push(talk);
             }
@@ -526,6 +533,19 @@ fn talks(messages: Vec<Message>) -> Vec<Talk> {
     talks
 }
 
+/// How far a transcript was read.
+fn read_to(connection: &Connection, account: &str, session: &str) -> Result<u64> {
+    let known: Option<i64> = connection
+        .query_row(
+            "SELECT read_to FROM transcripts WHERE account = ?1 AND session = ?2",
+            [account, session],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    Ok(u64::try_from(known.unwrap_or(0))?)
+}
+
 /// A SQLite file of Okto's own, for nobody else to read.
 pub fn database(path: &Path) -> Result<Connection> {
     if let Some(folder) = path.parent() {
@@ -542,21 +562,7 @@ pub fn database(path: &Path) -> Result<Connection> {
 /// When, whether the user said it, and the words. Anything a program wrote is None.
 fn message(line: &[u8]) -> Option<(String, bool, String)> {
     let entry: Value = serde_json::from_slice(line).ok()?;
-    let is_mine = match entry["type"].as_str()? {
-        "user" => true,
-        "assistant" => false,
-        _ => return None,
-    };
-    if ["isSidechain", "isMeta", "isCompactSummary"]
-        .iter()
-        .any(|mark| entry[mark] == true)
-    {
-        return None;
-    }
-    let text = session::text(&entry["message"]["content"])?;
-    if is_mine && text.starts_with('<') {
-        return None;
-    }
+    let (is_mine, text) = session::spoken(&entry)?;
     let text = plain(&text);
     if text.is_empty() {
         return None;
@@ -571,16 +577,20 @@ fn message(line: &[u8]) -> Option<(String, bool, String)> {
 
 /// Keys and passwords are cut out before anything is written down.
 fn without_secrets(text: &str) -> String {
-    const SECRETS: [&str; 5] = [
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)",
-        r"\b(gh[opsur]_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|AIza|cio)[A-Za-z0-9_-]{12,}",
-        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+",
-        r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}",
-        r"(?i)\b(password|passwd|secret|token|api_?key|пароль)(\s*[:=]\s*)[^\s,;]{6,}",
-    ];
+    static SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        [
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)",
+            r"\b(gh[opsur]_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|AIza|cio)[A-Za-z0-9_-]{12,}",
+            r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+",
+            r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}",
+            r"(?i)\b(password|passwd|secret|token|api_?key|пароль)(\s*[:=]\s*)[^\s,;]{6,}",
+        ]
+        .into_iter()
+        .map(|secret| Regex::new(secret).expect("the pattern is a constant"))
+        .collect()
+    });
 
     SECRETS.iter().fold(text.to_owned(), |text, secret| {
-        let secret = Regex::new(secret).expect("the pattern is a constant");
         secret.replace_all(&text, "•••").into_owned()
     })
 }
@@ -828,6 +838,13 @@ mod tests {
         assert_eq!(memory.learn(&accounts).unwrap(), 0);
         file.write_all(&half.as_bytes()[20..]).unwrap();
         assert_eq!(memory.learn(&accounts).unwrap(), 1);
+        let meanwhile = r#"{"type":"attachment","timestamp":"2026-12-22T10:01:00Z","attachment":{"type":"queued_command","prompt":"and a map too"}}"#;
+        writeln!(file, "{meanwhile}").unwrap();
+        assert_eq!(
+            memory.learn(&accounts).unwrap(),
+            1,
+            "said while Claude works"
+        );
 
         let found = memory.recall("реддіт", 5).unwrap();
         assert_eq!(found.len(), 2, "in either alphabet");

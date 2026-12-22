@@ -1,18 +1,42 @@
 //! What was changed today in the repositories the sessions ran in.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// A folder of projects, such as `work/shops/bakery`, keeps its repositories this deep.
 const DEPTH: usize = 2;
 
-/// What was changed last in each repository today, by its name.
-pub fn last_changes(folders: impl Iterator<Item = PathBuf>) -> HashMap<String, String> {
+/// Every repository takes two starts of git, so they are not asked more often than this.
+const FRESH: Duration = Duration::from_secs(60);
+
+/// What was changed last in each repository today, by its name, as git told it the last time.
+#[derive(Default)]
+pub struct Changes {
+    folders: BTreeSet<PathBuf>,
+    asked: Option<Instant>,
+    last: HashMap<String, String>,
+}
+
+impl Changes {
+    pub fn last(&mut self, folders: BTreeSet<PathBuf>) -> &HashMap<String, String> {
+        let is_fresh = self.asked.is_some_and(|asked| asked.elapsed() < FRESH);
+        if !is_fresh || self.folders != folders {
+            self.last = last_changes(&folders);
+            self.folders = folders;
+            self.asked = Some(Instant::now());
+        }
+
+        &self.last
+    }
+}
+
+fn last_changes(folders: &BTreeSet<PathBuf>) -> HashMap<String, String> {
     let mut found = BTreeMap::new();
     for folder in folders {
-        repositories(&folder, DEPTH, &mut found);
+        repositories(folder, DEPTH, &mut found);
     }
 
     found

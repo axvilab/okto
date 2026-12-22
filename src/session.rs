@@ -99,8 +99,45 @@ struct Running {
     proc_start: Option<String>,
 }
 
+/// What the transcripts said when they were read the last time: one that has not changed is not read again.
+#[derive(Default)]
+pub struct Transcripts(HashMap<PathBuf, Transcript>);
+
+struct Transcript {
+    length: u64,
+    changed: SystemTime,
+    said: Said,
+    cwd: PathBuf,
+}
+
+impl Transcripts {
+    fn read(&mut self, path: &Path) -> io::Result<&Transcript> {
+        let file = fs::metadata(path)?;
+        let (length, changed) = (file.len(), file.modified()?);
+        let is_same = self
+            .0
+            .get(path)
+            .is_some_and(|known| known.length == length && known.changed == changed);
+        if !is_same {
+            let read = Transcript {
+                length,
+                changed,
+                said: said(&tail(path, TAIL)?),
+                cwd: beginning(path)?.unwrap_or_default(),
+            };
+            self.0.insert(path.to_owned(), read);
+        }
+
+        Ok(&self.0[path])
+    }
+}
+
 /// The sessions of an account (`~/.claude`) changed within `age`, the latest first.
-pub fn recent(account: &Account, age: Duration) -> io::Result<Vec<Session>> {
+pub fn recent(
+    account: &Account,
+    age: Duration,
+    known: &mut Transcripts,
+) -> io::Result<Vec<Session>> {
     let running = running(&account.folder);
     let mut sessions = Vec::new();
 
@@ -116,7 +153,7 @@ pub fn recent(account: &Account, age: Duration) -> io::Result<Vec<Session>> {
                 .unwrap_or_default()
                 <= age
         {
-            sessions.push(read(&path, account, &running)?);
+            sessions.push(read(&path, account, &running, known)?);
         }
     }
     sessions.sort_by_key(|session| std::cmp::Reverse(session.changed));
@@ -128,8 +165,10 @@ fn read(
     path: &Path,
     account: &Account,
     running: &HashMap<String, (State, bool)>,
+    known: &mut Transcripts,
 ) -> io::Result<Session> {
-    let said = said(&tail(path, TAIL)?);
+    let transcript = known.read(path)?;
+    let mut said = transcript.said.clone();
     let id = path
         .file_stem()
         .unwrap_or_default()
@@ -145,19 +184,18 @@ fn read(
         helpers(path)
     };
 
-    let mut said = said;
     if state == State::Asking {
         said.question = asked_for(account, &id).or(said.question);
     }
 
     Ok(Session {
         title: said.title.clone().or_else(|| first_words(&said)),
-        cwd: beginning(path)?.unwrap_or_default(),
+        cwd: transcript.cwd.clone(),
         state,
         is_background,
         is_cut: false,
         helpers,
-        changed: fs::metadata(path)?.modified()?,
+        changed: transcript.changed,
         account: account.clone(),
         id,
         said,
@@ -197,7 +235,10 @@ fn first_words(said: &Said) -> Option<String> {
 /// One session of an account, however old.
 pub fn one(account: &Account, id: &str) -> io::Result<Option<Session>> {
     file(account, id)?
-        .map(|path| read(&path, account, &running(&account.folder)))
+        .map(|path| {
+            let running = running(&account.folder);
+            read(&path, account, &running, &mut Transcripts::default())
+        })
         .transpose()
 }
 
@@ -346,33 +387,21 @@ pub fn told(account: &Account, id: &str) -> io::Result<Vec<Event>> {
     let Some(path) = file(account, id)? else {
         return Ok(Vec::new());
     };
-    let mut told = Vec::new();
-    for line in tail(&path, MUCH)?.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if entry["isSidechain"] == true || entry["isMeta"] == true {
-            continue;
-        }
-        let asked = match entry["type"].as_str() {
-            Some("assistant") => {
-                told.extend(text(&entry["message"]["content"]).map(Event::Said));
-                continue;
-            }
-            Some("user") => &entry["message"]["content"],
-            Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
-                &entry["attachment"]["prompt"]
-            }
-            _ => continue,
-        };
-        told.extend(
-            text(asked)
-                .filter(|text| !text.starts_with('<'))
-                .map(Event::Asked),
-        );
-    }
+    let entries = tail(&path, MUCH)?;
+    let entries = entries
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
 
-    Ok(told)
+    Ok(entries
+        .filter_map(|entry| spoken(&entry))
+        .map(|(is_mine, text)| {
+            if is_mine {
+                Event::Asked(text)
+            } else {
+                Event::Said(text)
+            }
+        })
+        .collect())
 }
 
 /// A line cut in half by the tail isn't JSON and is passed over, as anything unknown is.
@@ -383,45 +412,73 @@ pub fn said(transcript: &str) -> Said {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if entry["isSidechain"] == true || entry["isMeta"] == true {
+        if is_aside(&entry) {
             continue;
         }
-        match entry["type"].as_str() {
+        let kind = entry["type"].as_str();
+        match kind {
             Some("ai-title") => said.title = entry["aiTitle"].as_str().map(str::to_owned),
             Some("custom-title") => said.title = entry["customTitle"].as_str().map(str::to_owned),
-            Some("assistant") => {
-                if let Some(text) = text(&entry["message"]["content"]) {
-                    said.question = question(&text);
-                    said.lately.push(Event::Said(text));
-                }
-                if let Some(step) = step(&entry["message"]["content"]) {
-                    said.lately.push(Event::Step(step.clone()));
-                    said.step = Some(step);
-                }
-            }
-            Some("user") => {
-                let text = text(&entry["message"]["content"]);
-                if let Some(text) = text.filter(|text| !text.starts_with('<')) {
+            _ => {}
+        }
+        match spoken(&entry) {
+            Some((true, text)) => {
+                // What was said while Claude was at work changes nothing in what he does
+                if kind == Some("user") {
                     said.question = None;
                     said.step = None;
-                    said.lately.push(Event::Asked(text));
                 }
+                said.lately.push(Event::Asked(text));
             }
-            // Said while Claude was at work: he goes on with what he does
-            Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
-                if let Some(text) =
-                    text(&entry["attachment"]["prompt"]).filter(|text| !text.starts_with('<'))
-                {
-                    said.lately.push(Event::Asked(text));
-                }
+            Some((false, text)) => {
+                said.question = question(&text);
+                said.lately.push(Event::Said(text));
             }
-            _ => {}
+            None => {}
+        }
+        if kind == Some("assistant")
+            && let Some(step) = step(&entry["message"]["content"])
+        {
+            said.lately.push(Event::Step(step.clone()));
+            said.step = Some(step);
         }
     }
     said.lately
         .drain(..said.lately.len().saturating_sub(LATELY));
 
     said
+}
+
+/// What was said on a line of a transcript, and whether the user said it. None for what a program wrote.
+pub fn spoken(entry: &Value) -> Option<(bool, String)> {
+    if is_aside(entry) {
+        return None;
+    }
+    let (content, origin) = match entry["type"].as_str()? {
+        "assistant" => return Some((false, text(&entry["message"]["content"])?)),
+        "user" => (&entry["message"]["content"], &entry["origin"]),
+        // Said while Claude was at work
+        "attachment" if entry["attachment"]["type"] == "queued_command" => (
+            &entry["attachment"]["prompt"],
+            &entry["attachment"]["origin"],
+        ),
+        _ => return None,
+    };
+    let text = text(content)?;
+    // An older Claude Code doesn't tell who wrote it, but what a program writes begins with its mark
+    let is_mine = match origin["kind"].as_str() {
+        Some(kind) => kind == "human",
+        None => !text.starts_with('<'),
+    };
+
+    is_mine.then_some((true, text))
+}
+
+/// Not a part of the talk itself: an agent's own, a note of the program, or the summary of a talk grown too long.
+fn is_aside(entry: &Value) -> bool {
+    ["isSidechain", "isMeta", "isCompactSummary"]
+        .iter()
+        .any(|mark| entry[mark] == true)
 }
 
 /// What Claude calls the step itself, or the tool with the file it takes.
@@ -498,7 +555,7 @@ fn last_step(transcript: &Path) -> Option<String> {
     entries.find_map(|entry| step(&entry["message"]["content"]))
 }
 
-pub fn text(content: &Value) -> Option<String> {
+fn text(content: &Value) -> Option<String> {
     if let Some(text) = content.as_str() {
         return Some(text.to_owned());
     }

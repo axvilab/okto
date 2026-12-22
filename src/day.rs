@@ -13,10 +13,10 @@ use crate::language::Texts;
 use crate::limits::Limits;
 use crate::look::{self, ALARM, CREAM, DUST, HONEY, LINE, MINT, SKIN, WATER, bold, color};
 use crate::memory::Memory;
-use crate::session::{self, Session, State};
+use crate::session::{self, Session, State, Transcripts};
 use crate::spending::{Spending, Worked};
 use crate::time;
-use crate::work;
+use crate::work::Changes;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -64,17 +64,25 @@ fn part(session: &Session) -> Part {
 /// The mark of the picked talk and the air after it.
 pub const BEFORE_BUTTONS: usize = 4;
 
+/// What stays between two readings of the day, so that only what changed is read again.
+#[derive(Default)]
+pub struct Known {
+    transcripts: Transcripts,
+    changes: Changes,
+}
+
 impl Day {
-    pub fn read(accounts: &[Account]) -> Result<Self, Box<dyn Error>> {
+    pub fn read(accounts: &[Account], known: &mut Known) -> Result<Self, Box<dyn Error>> {
         let mut sessions = Vec::new();
         for account in accounts {
-            sessions.extend(session::recent(account, WEEK)?);
+            sessions.extend(session::recent(account, WEEK, &mut known.transcripts)?);
         }
         sessions.sort_by_key(|session| std::cmp::Reverse(session.changed));
         let folders = sessions
             .iter()
             .filter(|session| session.changed.elapsed().unwrap_or_default() < DAY)
-            .map(|session| session.cwd.clone());
+            .map(|session| session.cwd.clone())
+            .collect();
         let mut last = HashMap::new();
         for session in &sessions {
             // The latest of a project comes first
@@ -84,7 +92,7 @@ impl Day {
             }
         }
         // A change that was kept says more than what the talk is called
-        last.extend(work::last_changes(folders));
+        last.extend(known.changes.last(folders).clone());
 
         // A day without this is still a day
         let cut = Alive::note(&alive::path(), &sessions).unwrap_or_default();
@@ -107,8 +115,8 @@ impl Day {
     }
 
     /// With the time spent on each project today.
-    pub fn read_whole(accounts: &[Account]) -> Result<Self, Box<dyn Error>> {
-        let mut day = Self::read(accounts)?;
+    pub fn read_whole(accounts: &[Account], known: &mut Known) -> Result<Self, Box<dyn Error>> {
+        let mut day = Self::read(accounts, known)?;
         let mut spending = Spending::open(&Memory::path("spending"))?;
         spending.learn(accounts)?;
         let now = jiff::Zoned::now();

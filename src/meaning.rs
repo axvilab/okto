@@ -13,6 +13,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use tokenizers::{EncodeOptions, Tokenizer};
 
+use crate::account::Account;
 use crate::memory::Memory;
 use crate::settings::Settings;
 
@@ -136,26 +137,46 @@ fn shortened(numbers: &[f32]) -> Vec<f32> {
     first.iter().map(|number| number / length).collect()
 }
 
-/// Reads the talks nobody has read yet, beside the screen and as long as it is open.
-pub fn read_beside() {
-    thread::spawn(forget_the_old);
-    let Some(folder) = Model::folder() else {
-        return;
-    };
+/// Learns what was said, and what it means, beside the screen and as long as it is open.
+pub fn learn_beside(accounts: Vec<Account>) {
     thread::spawn(move || {
-        // One Okto reads, however many are open
-        let Ok(lock) = File::create(folder.join("reading.lock")) else {
+        forget_the_old();
+        // One Okto learns, however many are open
+        let path = Memory::path("personal").with_file_name("learning.lock");
+        let Ok(lock) = File::create(path) else {
             return;
         };
         if lock.try_lock().is_err() {
             return;
         }
+        let mut read_to = None;
         loop {
-            // What fails now is tried again: the search by words goes on meanwhile
-            let _ = read(&folder);
+            // What fails now is tried again in a while
+            if let Ok(newest) = learn(&accounts, read_to) {
+                read_to = newest;
+            }
             thread::sleep(PAUSE);
         }
     });
+}
+
+/// `read_to` is the last message whose meaning is known. Gives the one it is known to now.
+fn learn(accounts: &[Account], read_to: Option<i64>) -> Result<Option<i64>> {
+    let mut memory = Memory::open(&Memory::path("personal"))?;
+    memory.learn(accounts)?;
+    let newest = memory.newest()?;
+    let Some(folder) = Model::folder() else {
+        return Ok(read_to);
+    };
+    if newest == read_to || is_on_battery() {
+        return Ok(read_to);
+    }
+
+    Ok(if read(&memory, &folder)? {
+        newest
+    } else {
+        read_to
+    })
 }
 
 /// As the settings say; by themselves they forget nothing.
@@ -171,16 +192,16 @@ fn forget_the_old() {
     }
 }
 
-fn read(folder: &Path) -> Result<()> {
-    let memory = Memory::open(&Memory::path("personal"))?;
+/// Whether all of them were read: on battery it stops half way.
+fn read(memory: &Memory, folder: &Path) -> Result<bool> {
     let talks = memory.unread_talks()?;
-    if talks.is_empty() || is_on_battery() {
-        return Ok(());
+    if talks.is_empty() {
+        return Ok(true);
     }
     let mut model = Model::load(folder)?;
     for talk in talks {
         if is_on_battery() {
-            break;
+            return Ok(false);
         }
         let start = Instant::now();
         let numbers = model.talk(&talk.asked, &talk.said)?;
@@ -189,7 +210,7 @@ fn read(folder: &Path) -> Result<()> {
         thread::sleep(start.elapsed() * 3 / 2);
     }
 
-    Ok(())
+    Ok(true)
 }
 
 fn is_on_battery() -> bool {

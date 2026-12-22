@@ -39,6 +39,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,7 +50,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 
 use account::Account;
-use day::Day;
+use day::{Day, Known};
 use input::Input;
 use language::{Texts, named};
 use limits::{Limits, Watch};
@@ -181,7 +182,7 @@ fn run_okto() -> Result<(), Box<dyn Error>> {
     }
     if first.as_deref() == Some("--text") {
         let texts = Texts::of(settings.language.as_deref());
-        let day = Day::read_whole(&accounts)?;
+        let day = Day::read_whole(&accounts, &mut Known::default())?;
         for line in [
             day.heading(0, &[], None, texts, 90),
             day.sessions((None, &[], 0), 0, texts, 90).0,
@@ -324,9 +325,13 @@ fn show(
     mut accounts: Vec<Account>,
     mut settings: Settings,
 ) -> Result<(), Box<dyn Error>> {
-    meaning::read_beside();
+    meaning::learn_beside(accounts.clone());
     // The screen comes at once, the time of the day right after it
-    let mut day = Day::read(&accounts)?;
+    let known = Arc::new(Mutex::new(Known::default()));
+    let mut day = Day::read(
+        &accounts,
+        &mut known.lock().unwrap_or_else(PoisonError::into_inner),
+    )?;
     settings.title(&mut day.sessions);
     let mut limits = Watch::start(limits::path(&Memory::path("personal")), &accounts);
     let mut read_at = Instant::now() - REFRESH;
@@ -793,10 +798,11 @@ fn show(
         if reading.is_none() && read_at.elapsed() >= REFRESH {
             newer = told_version(&settings);
             let (sender, coming) = mpsc::channel();
-            let accounts = accounts.clone();
+            let (accounts, known) = (accounts.clone(), Arc::clone(&known));
             thread::spawn(move || {
+                let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
                 // Nobody waits for it any more when the screen is closed
-                let _ = sender.send(Day::read_whole(&accounts).ok());
+                let _ = sender.send(Day::read_whole(&accounts, &mut known).ok());
             });
             reading = Some(coming);
             read_at = Instant::now();
