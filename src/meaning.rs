@@ -1,7 +1,7 @@
 //! The local model that turns a text into numbers, near each other when the texts mean the same: EmbeddingGemma 2.
 
 use std::error::Error;
-use std::fs::{self, File};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -17,6 +17,7 @@ use crate::account::Account;
 use crate::files;
 use crate::memory::Memory;
 use crate::settings::Settings;
+use crate::system;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -169,7 +170,7 @@ fn learn(accounts: &[Account], read_to: Option<i64>) -> Result<Option<i64>> {
     let Some(folder) = Model::folder() else {
         return Ok(read_to);
     };
-    if newest == read_to || is_on_battery() {
+    if newest == read_to || system::is_on_battery() {
         return Ok(read_to);
     }
 
@@ -201,7 +202,7 @@ fn read(memory: &Memory, folder: &Path) -> Result<bool> {
     }
     let mut model = Model::load(folder)?;
     for talk in talks {
-        if is_on_battery() {
+        if system::is_on_battery() {
             return Ok(false);
         }
         let start = Instant::now();
@@ -212,20 +213,6 @@ fn read(memory: &Memory, folder: &Path) -> Result<bool> {
     }
 
     Ok(true)
-}
-
-fn is_on_battery() -> bool {
-    let supplies = fs::read_dir("/sys/class/power_supply")
-        .into_iter()
-        .flatten()
-        .flatten();
-    let is = |path: PathBuf, value: &str| {
-        fs::read_to_string(path).is_ok_and(|text| text.trim() == value)
-    };
-
-    supplies.into_iter().any(|supply| {
-        is(supply.path().join("type"), "Mains") && is(supply.path().join("online"), "0")
-    })
 }
 
 /// Turns questions into numbers beside the screen, so that typing never waits.

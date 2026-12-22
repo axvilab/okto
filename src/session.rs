@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::account::Account;
 use crate::files;
+use crate::system;
 
 /// A transcript grows to hundreds of megabytes; its last part says how it stands.
 const TAIL: u64 = 3_000_000;
@@ -324,7 +325,7 @@ fn processes(account: &Path) -> Vec<Running> {
 
     files
         .filter_map(|path| files::read_json::<Running>(&path))
-        .filter(|session| Path::new(&format!("/proc/{}", session.pid)).exists())
+        .filter(|session| system::is_running(session.pid))
         .collect()
 }
 
@@ -339,25 +340,13 @@ pub fn idle_window(account: &Account, id: &str) -> Option<u32> {
             && session.kind.as_deref() == Some("interactive")
             && !matches!(session.status.as_deref(), Some("busy" | "waiting"))
             && session.proc_start.is_some()
-            && session.proc_start == started(session.pid)
+            && session.proc_start == system::started(session.pid)
     };
 
     processes(&account.folder)
         .into_iter()
         .find(is_it)
         .map(|session| session.pid)
-}
-
-/// When a process began, in the ticks the system counts. None when it has ended, even if its parent hasn't noticed yet.
-pub fn started(pid: u32) -> Option<String> {
-    let about = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The name in brackets may have spaces of its own
-    let mut about = about.rsplit_once(')')?.1.split_whitespace();
-    if about.next() == Some("Z") {
-        return None;
-    }
-
-    about.nth(18).map(str::to_owned)
 }
 
 /// The folder on the first line that names one.
@@ -582,7 +571,7 @@ fn question(text: &str) -> Option<String> {
 mod tests {
     use std::path::Path;
 
-    use super::{Event, LATELY, beginning, helpers, said, started};
+    use super::{Event, LATELY, beginning, helpers, said};
 
     const ASKED: &str = r#"{"type":"ai-title","aiTitle":"Chips"}
 {"type":"assistant","cwd":"/work/shop","message":{"content":[{"type":"text","text":"Done.\n\n**Publish it?**"}]}}"#;
@@ -654,17 +643,6 @@ mod tests {
             "Claude hasn't stopped"
         );
         assert_eq!(said(&vec![lines[0]; 300].join("\n")).lately.len(), LATELY);
-    }
-
-    #[test]
-    fn a_process_that_has_ended_has_no_beginning() {
-        assert!(started(std::process::id()).is_some_and(|ticks| ticks.parse::<u64>().is_ok()));
-
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        while started(child.id()).is_some() {
-            std::thread::yield_now();
-        }
-        child.wait().unwrap();
     }
 
     #[test]

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files;
 use crate::session::{Session, State};
+use crate::system;
 
 pub fn path() -> PathBuf {
     files::data("alive.json")
@@ -31,9 +32,7 @@ pub struct Known {
 impl Alive {
     /// Notes what is open now, and gives what the last restart has cut off.
     pub fn note(path: &Path, sessions: &[Session]) -> io::Result<Vec<Known>> {
-        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
-            .trim()
-            .to_owned();
+        let boot = system::boot()?;
         let before: Self = files::read_json(path).unwrap_or_default();
         let open = sessions
             .iter()

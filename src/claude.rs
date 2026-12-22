@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::account::{self, Account};
 use crate::session::{self, Session};
 use crate::settings::Settings;
-use crate::{limits, start, status, whose};
+use crate::{limits, start, status, system, whose};
 
 /// The first letters of a session's id are its name among those in the background.
 const SHORT: usize = 8;
@@ -63,7 +63,7 @@ pub fn take_over(session: &Session) -> io::Result<bool> {
     let Some(pid) = session::idle_window(&session.account, &session.id) else {
         return Ok(false);
     };
-    let began = session::started(pid);
+    let began = system::started(pid);
     // Asked to leave, not killed: it gives the terminal back as it was
     if !Command::new("kill")
         .arg(pid.to_string())
@@ -74,7 +74,7 @@ pub fn take_over(session: &Session) -> io::Result<bool> {
     }
     let asked = Instant::now();
     while asked.elapsed() < PATIENCE {
-        if session::started(pid) != began {
+        if system::started(pid) != began {
             return Ok(true);
         }
         thread::sleep(Duration::from_millis(50));
@@ -174,50 +174,14 @@ pub fn attach(account: &Account, short: &str) -> io::Result<()> {
 
 /// Only for the talks Okto opens: his own line stands under them, and says how to come back.
 fn with_the_way_back() -> io::Result<Value> {
-    let line = format!("'{}' statusline back", own_program()?.display());
+    let line = format!("'{}' statusline back", system::own_program()?.display());
 
     Ok(json!({ "statusLine": { "type": "command", "command": line, "refreshInterval": 60 } }))
 }
 
-/// Okto's own file. Once a newer one has taken its place, Linux adds a word to the path of the one that runs.
-fn own_program() -> io::Result<PathBuf> {
-    let path = env::current_exe()?;
-    let path = path.to_string_lossy();
-
-    Ok(PathBuf::from(path.trim_end_matches(" (deleted)")))
-}
-
-/// Opens a talk in a window of its own, whatever terminal the user has. False when none is found.
+/// Opens a talk in a window of its own. False when no terminal is found.
 pub fn enter_apart(session: &Session) -> io::Result<bool> {
-    const TERMINALS: [(&str, &[&str]); 7] = [
-        ("xdg-terminal-exec", &[]),
-        ("gnome-terminal", &["--"]),
-        ("ptyxis", &["--"]),
-        ("konsole", &["-e"]),
-        ("kitty", &[]),
-        ("alacritty", &["-e"]),
-        ("x-terminal-emulator", &["-e"]),
-    ];
-
-    let own = own_program()?;
-    for (terminal, before) in TERMINALS {
-        let started = Command::new(terminal)
-            .args(before)
-            .arg(&own)
-            .args(["enter", &session.account.name, &session.id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn();
-        match started {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-
-    Ok(false)
+    system::open_window(&["enter", &session.account.name, &session.id])
 }
 
 /// The short id it got, or None when it didn't start.

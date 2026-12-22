@@ -27,6 +27,7 @@ mod sharing;
 mod spending;
 mod start;
 mod status;
+mod system;
 mod time;
 mod whose;
 mod window;
