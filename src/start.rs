@@ -28,6 +28,7 @@ pub struct Rule {
     pub account: String,
 }
 
+#[derive(Clone)]
 struct Folder {
     path: PathBuf,
     account: String,
@@ -44,7 +45,7 @@ pub fn choose(
     terminal: &mut DefaultTerminal,
     accounts: &[Account],
     rules: &[Rule],
-    limits: &[(Account, Limits)],
+    limits: &HashMap<String, Limits>,
     mut words: String,
     texts: &Texts,
 ) -> Result<Option<(Account, PathBuf)>, Box<dyn Error>> {
@@ -196,13 +197,7 @@ pub fn by_rule<'rules>(rules: &'rules [Rule], folder: &Path) -> Option<&'rules s
 }
 
 /// Folders with every word in their path. A path typed whole (`~/new`, `/work/new`) is offered too.
-fn matching<'folders>(
-    folders: &'folders [Folder],
-    words: &str,
-    rules: &[Rule],
-) -> Vec<std::borrow::Cow<'folders, Folder>> {
-    use std::borrow::Cow;
-
+fn matching(folders: &[Folder], words: &str, rules: &[Rule]) -> Vec<Folder> {
     let typed = match words.strip_prefix('~') {
         Some(rest) => env::home_dir()
             .unwrap_or_default()
@@ -214,15 +209,15 @@ fn matching<'folders>(
         !typed.exists() && typed.file_name().is_some() && typed.parent().is_some_and(Path::is_dir);
     if typed.is_absolute() && (typed.is_dir() || is_new) {
         if let Some(known) = folders.iter().find(|folder| folder.path == typed) {
-            return vec![Cow::Borrowed(known)];
+            return vec![known.clone()];
         }
         let account = by_rule(rules, &typed).unwrap_or("main").to_owned();
-        return vec![Cow::Owned(Folder {
+        return vec![Folder {
             path: typed,
             account,
             used: None,
             is_new,
-        })];
+        }];
     }
 
     let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
@@ -231,27 +226,16 @@ fn matching<'folders>(
         words.iter().all(|word| path.contains(word.as_str()))
     };
 
-    folders.iter().filter(has).map(Cow::Borrowed).collect()
-}
-
-impl Clone for Folder {
-    fn clone(&self) -> Self {
-        Self {
-            path: self.path.clone(),
-            account: self.account.clone(),
-            used: self.used,
-            is_new: self.is_new,
-        }
-    }
+    folders.iter().filter(has).cloned().collect()
 }
 
 fn draw(
     frame: &mut Frame,
     (words, note): (&str, Option<&str>),
-    folders: &[std::borrow::Cow<Folder>],
+    folders: &[Folder],
     (picked, account, button): (usize, usize, Option<usize>),
     accounts: &[Account],
-    limits: &[(Account, Limits)],
+    limits: &HashMap<String, Limits>,
     texts: &Texts,
 ) {
     let [top, middle, bottom] = screen(frame, 4);
@@ -273,11 +257,10 @@ fn draw(
         .iter()
         .enumerate()
         .map(|(at, one)| {
-            let mark = Span::styled(if at == account { "▌ " } else { "  " }, color(SKIN));
-            let known = limits.iter().find(|(account, _)| account.name == one.name);
+            let mark = look::mark(at == account);
             let mut spans = vec![mark];
-            match known {
-                Some((_, limits)) => spans.extend(limits_row(&one.label, limits, &texts.weekdays)),
+            match limits.get(&one.name) {
+                Some(limits) => spans.extend(limits_row(&one.label, limits, &texts.weekdays)),
                 None => spans.push(Span::styled(one.label.clone(), bold(CREAM))),
             }
             look::picked(Line::from(spans), at == account)
@@ -363,7 +346,7 @@ fn in_list(
     let path = shortly(&folder.path);
     if folder.is_new {
         let left = vec![
-            Span::styled(if is_picked { "▌ " } else { "  " }, color(SKIN)),
+            look::mark(is_picked),
             Span::styled(format!("+ {}: {path}", texts.make_new), bold(MINT)),
         ];
         return look::spread(
@@ -380,7 +363,7 @@ fn in_list(
         .map(|at| time::human(at, jiff::Timestamp::now(), texts))
         .unwrap_or_default();
     let left = vec![
-        Span::styled(if is_picked { "▌ " } else { "  " }, color(SKIN)),
+        look::mark(is_picked),
         Span::styled(look::column(&name, 22), bold(look::project(&name))),
         Span::styled(look::column(whose, 11), color(DUST)),
         Span::styled(path, color(if is_picked { CREAM } else { DUST })),

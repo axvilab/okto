@@ -9,15 +9,14 @@ use crate::session::{self, Session};
 
 /// The session as the other account has it now.
 pub fn to(session: &Session, other: &Account) -> io::Result<Option<Session>> {
-    let name = format!("{}.jsonl", session.id);
-    let own = session::transcripts(&session.account.folder)?
-        .into_iter()
-        .find(|path| path.file_name().is_some_and(|file| *file == *name));
-    let Some(own) = own else { return Ok(None) };
+    let Some(own) = session::transcript(&session.account, &session.id)? else {
+        return Ok(None);
+    };
 
     // Claude Code looks for a talk in the folder named after the place it began in
     let place = own.parent().and_then(Path::file_name).unwrap_or_default();
-    let there = other.folder.join("projects").join(place).join(&name);
+    let there = other.folder.join("projects").join(place);
+    let there = there.join(format!("{}.jsonl", session.id));
     // One that went on there already has its own end, which must not be lost
     if goes_on(&there, &own)? {
         copy(&own, &there)?;

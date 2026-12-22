@@ -12,10 +12,10 @@ use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::account::Account;
+use crate::files;
 use crate::input::{self, Input};
 use crate::language::{Texts, named};
 use crate::look::{self, CREAM, DUST, HONEY, LINE, MINT, SKIN, WATER, bold, color};
-use crate::memory::Memory;
 use crate::spending::{Spending, Spent, Tokens, by};
 use crate::{WAIT, screen};
 
@@ -33,7 +33,7 @@ pub fn show(
         let [top, ..] = screen(frame, 2);
         frame.render_widget(Line::styled(format!("  {}…", name(texts)), bold(SKIN)), top);
     })?;
-    let mut spending = Spending::open(&Memory::path("spending"))?;
+    let mut spending = Spending::open(&files::data("spending.db"))?;
     spending.learn(accounts)?;
     let now = jiff::Zoned::now();
     let spent = spending.last(PERIODS[ALL], now.date(), now.time_zone())?;

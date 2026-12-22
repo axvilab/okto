@@ -14,6 +14,7 @@ use ort::value::Tensor;
 use tokenizers::{EncodeOptions, Tokenizer};
 
 use crate::account::Account;
+use crate::files;
 use crate::memory::Memory;
 use crate::settings::Settings;
 
@@ -36,7 +37,7 @@ pub struct Model {
 impl Model {
     /// Where the model is, when it was downloaded. Without it the search goes by words alone.
     pub fn folder() -> Option<PathBuf> {
-        let folder = Memory::path("personal").with_file_name("models/embeddinggemma-2");
+        let folder = files::data("models/embeddinggemma-2");
 
         folder.join("model_q4.onnx").is_file().then_some(folder)
     }
@@ -142,7 +143,7 @@ pub fn learn_beside(accounts: Vec<Account>) {
     thread::spawn(move || {
         forget_the_old();
         // One Okto learns, however many are open
-        let path = Memory::path("personal").with_file_name("learning.lock");
+        let path = files::data("learning.lock");
         let Ok(lock) = File::create(path) else {
             return;
         };
@@ -162,7 +163,7 @@ pub fn learn_beside(accounts: Vec<Account>) {
 
 /// `read_to` is the last message whose meaning is known. Gives the one it is known to now.
 fn learn(accounts: &[Account], read_to: Option<i64>) -> Result<Option<i64>> {
-    let mut memory = Memory::open(&Memory::path("personal"))?;
+    let mut memory = Memory::open(&Memory::path())?;
     memory.learn(accounts)?;
     let newest = memory.newest()?;
     let Some(folder) = Model::folder() else {
@@ -185,7 +186,7 @@ fn forget_the_old() {
         .ok()
         .and_then(|settings| settings.forgets_before());
     if let Some(moment) = moment
-        && let Ok(mut memory) = Memory::open(&Memory::path("personal"))
+        && let Ok(mut memory) = Memory::open(&Memory::path())
     {
         // Tried again the next time Okto is opened
         let _ = memory.forget_before(moment);

@@ -60,7 +60,7 @@ pub fn show(
     let mut coming = ask_logins(accounts);
 
     let mut is_wrong = false;
-    let mut remembered = Memory::open(&Memory::path("personal"))?
+    let mut remembered = Memory::open(&Memory::path())?
         .count_before(jiff::Timestamp::UNIX_EPOCH)?
         .1;
     let mut action = 0_usize;
@@ -172,7 +172,7 @@ pub fn show(
                     .position(|one| *one == Some(Input::Pick(picked)));
                 let under = under.filter(|_| !names.is_empty());
                 if let Some(at) = under {
-                    let mark = Span::styled("▌ ", color(SKIN));
+                    let mark = look::mark(true);
                     let mut line = vec![mark.clone(), Span::raw("  ")];
                     line.extend(look::buttons(&names, Some(action)));
                     let inside = look::inside(width);
@@ -374,7 +374,7 @@ pub fn show(
                         remember: Some(days),
                         ..Settings::default()
                     };
-                    let mut memory = Memory::open(&Memory::path("personal"))?;
+                    let mut memory = Memory::open(&Memory::path())?;
                     let moment = shorter.forgets_before().ok_or("the time is out of range")?;
                     let about =
                         format!("{}: {}", texts.forget_about, memory.count_before(moment)?.0);
@@ -590,7 +590,12 @@ fn accounts_card(
             };
             // The one taken where no rule speaks of the folder
             let star = Span::styled(if account.is_main() { " ★" } else { "" }, color(HONEY));
-            let left = vec![mark(is_picked), dot, Span::styled(name, bold(CREAM)), star];
+            let left = vec![
+                look::mark(is_picked),
+                dot,
+                Span::styled(name, bold(CREAM)),
+                star,
+            ];
             look::spread(left, Span::styled(who, color(tone)), width, is_picked)
         })
         .collect();
@@ -599,7 +604,7 @@ fn accounts_card(
         Some(Typing::NewAccount(text)) => format!("+ {text}▏"),
         _ => format!("+ {}", texts.add_account),
     };
-    let left = vec![mark(is_picked), Span::styled(add, color(MINT))];
+    let left = vec![look::mark(is_picked), Span::styled(add, color(MINT))];
     rows.push(look::spread(left, Span::raw(""), width, is_picked));
 
     look::card(texts.accounts, SKIN, "", rows, shown.width)
@@ -609,7 +614,7 @@ fn keeping_card(accounts: &[Account], shown: &Shown) -> Vec<Line<'static>> {
     let rows = accounts.iter().enumerate().map(|(at, account)| {
         let is_picked = shown.row == Row::Keeping(at);
         let left = vec![
-            mark(is_picked),
+            look::mark(is_picked),
             Span::styled(account.label.clone(), color(CREAM)),
         ];
         let right = match keeping::days(account) {
@@ -633,7 +638,7 @@ fn remembering_card(settings: &Settings, count: i64, shown: &Shown) -> Vec<Line<
     let texts = shown.texts;
     let is_picked = shown.row == Row::Remembering;
     let left = vec![
-        mark(is_picked),
+        look::mark(is_picked),
         Span::styled("Okto", color(CREAM)),
         Span::styled(format!("   {}: {count}", texts.remembered), color(DUST)),
     ];
@@ -660,7 +665,7 @@ fn versions_card(settings: &Settings, shown: &Shown) -> Vec<Line<'static>> {
     };
     let row = look::spread(
         vec![
-            mark(is_picked),
+            look::mark(is_picked),
             Span::styled(format!("Okto {}", env!("CARGO_PKG_VERSION")), color(CREAM)),
         ],
         Span::styled(state, bold(tone)),
@@ -687,7 +692,10 @@ fn common_card(accounts: &[Account], common: &[Thing], shown: &Shown) -> Vec<Lin
     }
     let line = |row: Row, name: &str, state: String, tone| {
         let is_picked = shown.row == row;
-        let left = vec![mark(is_picked), Span::styled(name.to_owned(), color(CREAM))];
+        let left = vec![
+            look::mark(is_picked),
+            Span::styled(name.to_owned(), color(CREAM)),
+        ];
         look::spread(
             left,
             Span::styled(state, tone),
@@ -738,7 +746,7 @@ fn rules_card(rules: &[Rule], accounts: &[Account], shown: &Shown) -> Vec<Line<'
                 },
             );
             let left = vec![
-                mark(is_picked),
+                look::mark(is_picked),
                 Span::styled(start::shortly(&rule.path), color(CREAM)),
             ];
             look::spread(left, whose, width, is_picked)
@@ -750,7 +758,7 @@ fn rules_card(rules: &[Rule], accounts: &[Account], shown: &Shown) -> Vec<Line<'
         _ => format!("+ {}", shown.texts.add_rule),
     };
     rows.push(look::spread(
-        vec![mark(is_picked), Span::styled(add, color(MINT))],
+        vec![look::mark(is_picked), Span::styled(add, color(MINT))],
         Span::raw(""),
         width,
         is_picked,
@@ -767,16 +775,12 @@ fn languages_card(settings: &Settings, shown: &Shown) -> Vec<Line<'static>> {
     let names = std::iter::once(texts.as_system).chain(LANGUAGES.iter().map(|(_, name, _)| *name));
     let rows = names.enumerate().map(|(row, name)| {
         let is_picked = shown.row == Row::Language(row);
-        let left = vec![mark(is_picked), Span::styled(name, color(CREAM))];
+        let left = vec![look::mark(is_picked), Span::styled(name, color(CREAM))];
         let right = Span::styled(if row == chosen { "✓" } else { "" }, bold(MINT));
         look::spread(left, right, look::inside(shown.width), is_picked)
     });
 
     look::card(texts.language, SKIN, "", rows.collect(), shown.width)
-}
-
-fn mark(is_picked: bool) -> Span<'static> {
-    Span::styled(if is_picked { "▌ " } else { "  " }, color(SKIN))
 }
 
 #[cfg(test)]

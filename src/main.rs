@@ -10,6 +10,7 @@ mod copying;
 mod cost;
 mod day;
 mod emblem;
+mod files;
 mod input;
 mod keeping;
 mod language;
@@ -207,11 +208,7 @@ fn start_here(
     accounts: &[Account],
     settings: &Settings,
 ) -> Result<Option<(Account, PathBuf)>, Box<dyn Error>> {
-    let known = Watch::start(limits::path(&Memory::path("personal")), accounts).known;
-    let limits: Vec<_> = accounts
-        .iter()
-        .filter_map(|account| Some((account.clone(), known.get(&account.name)?.clone())))
-        .collect();
+    let limits = limits::known(&limits::path());
     let here = std::env::current_dir()?.to_string_lossy().into_owned();
     let rules = settings.rules.as_deref().unwrap_or_default();
 
@@ -237,7 +234,7 @@ const ROWS: usize = 3;
 
 /// `okto recall why no reddit`
 fn answer(accounts: &[Account], words: &str, texts: &Texts) -> Result<(), Box<dyn Error>> {
-    let mut memory = Memory::open(&Memory::path("personal"))?;
+    let mut memory = Memory::open(&Memory::path())?;
     memory.learn(accounts)?;
     let found = match Model::folder().filter(|_| !words.trim().is_empty()) {
         Some(folder) => {
@@ -276,16 +273,7 @@ fn answer(accounts: &[Account], words: &str, texts: &Texts) -> Result<(), Box<dy
         }
         for row in look::wrap(&found.gist(), width - 2).into_iter().take(ROWS) {
             let mut spans = vec![Span::raw("    ")];
-            spans.extend(row.into_iter().map(|piece| {
-                Span::styled(
-                    piece.text,
-                    if piece.is_found {
-                        bold(HONEY)
-                    } else {
-                        color(CREAM)
-                    },
-                )
-            }));
+            spans.extend(look::found(row));
             lines.push(Line::from(spans));
         }
         lines.push(Line::default());
@@ -333,7 +321,7 @@ fn show(
         &mut known.lock().unwrap_or_else(PoisonError::into_inner),
     )?;
     settings.title(&mut day.sessions);
-    let mut limits = Watch::start(limits::path(&Memory::path("personal")), &accounts);
+    let mut limits = Watch::start(limits::path(), &accounts);
     let mut read_at = Instant::now() - REFRESH;
     let mut newer = None;
     let mut reading: Option<Receiver<Option<Day>>> = None;
@@ -612,8 +600,14 @@ fn show(
             }
             Some(KeyCode::Char('n')) => {
                 let rules = settings.rules.as_deref().unwrap_or_default();
-                let chosen =
-                    start::choose(terminal, &accounts, rules, &spent, String::new(), texts)?;
+                let chosen = start::choose(
+                    terminal,
+                    &accounts,
+                    rules,
+                    &limits.known,
+                    String::new(),
+                    texts,
+                )?;
                 if let Some((account, folder)) = chosen {
                     whose::keep(&folder, &account, &mut settings)?;
                     let short = if is_narrow {
@@ -906,7 +900,7 @@ fn about(
     worked: &Worked,
     texts: &Texts,
 ) -> Result<Opened, Box<dyn Error>> {
-    let mut memory = Memory::open(&Memory::path("personal"))?;
+    let mut memory = Memory::open(&Memory::path())?;
     let talks = recall::today(&mut memory, accounts, &worked.project)?;
     if talks.is_empty() {
         return enter(
@@ -956,8 +950,7 @@ fn go_on_from_record(
     id: &str,
     texts: &Texts,
 ) -> Result<Opened, Box<dyn Error>> {
-    let memory = Memory::path("personal");
-    let Some((project, record)) = Memory::open(&memory)?.record(id)? else {
+    let Some((project, record)) = Memory::open(&Memory::path())?.record(id)? else {
         return Ok(Opened::Refused(texts.no_folder));
     };
     if !confirm::ask(
@@ -973,11 +966,7 @@ fn go_on_from_record(
     // Where it was is not remembered, only what the project was called
     let mut settings = Settings::read(&Settings::path())?;
     let rules = settings.rules.clone().unwrap_or_default();
-    let known = limits::known(&limits::path(&memory));
-    let limits: Vec<_> = accounts
-        .iter()
-        .filter_map(|account| Some((account.clone(), known.get(&account.name)?.clone())))
-        .collect();
+    let limits = limits::known(&limits::path());
     let Some((account, folder)) =
         start::choose(terminal, accounts, &rules, &limits, project, texts)?
     else {
@@ -985,8 +974,10 @@ fn go_on_from_record(
     };
     whose::keep(&folder, &account, &mut settings)?;
 
-    let path = memory.with_file_name("records").join(format!("{id}.md"));
-    write_for_the_user_only(&path, &record)?;
+    let records = files::data("records");
+    files::private_folder(&records)?;
+    let path = records.join(format!("{id}.md"));
+    files::write_whole(&path, &record)?;
     let Some(short) = claude::begin_from(&account, &folder, &path)? else {
         return Ok(Opened::Refused(texts.no_background));
     };
@@ -996,25 +987,6 @@ fn go_on_from_record(
     hand_over(terminal, || claude::attach(&account, &short))?;
 
     Ok(Opened::Nothing)
-}
-
-fn write_for_the_user_only(path: &Path, text: &str) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-
-    if let Some(folder) = path.parent().filter(|folder| !folder.is_dir()) {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-
-    file.write_all(text.as_bytes())
 }
 
 /// Asks on which account a talk goes on. The arrows begin at the other one with the most left of its limits.
@@ -1386,7 +1358,7 @@ fn draw_day(
             width.into(),
         );
         let is_new = shown.place == Place::New;
-        let mark = Span::styled(if is_new { "▌ " } else { "  " }, color(SKIN));
+        let mark = look::mark(is_new);
         let new = Span::styled(format!("+ {}", named(texts.new_session)), bold(MINT));
         let new = look::spread(
             vec![Span::raw(" "), mark, new],

@@ -12,7 +12,6 @@ use crate::WAIT;
 use crate::input::{self, Input};
 use crate::language::Texts;
 use crate::look::{self, CREAM, DUST, HONEY, MINT, bold, color};
-use crate::memory::Piece;
 
 const WIDTH: u16 = 64;
 
@@ -91,18 +90,11 @@ pub fn ask(
             input::forget_spots();
             let width = WIDTH.min(frame.area().width);
             let inside = look::inside(width.into());
-            let text = [Piece {
-                text: about.to_owned(),
-                is_found: false,
-            }];
             let mut rows = vec![Line::default()];
             rows.extend(
-                look::wrap(&text, inside.saturating_sub(2))
+                look::wrap_text(about, inside.saturating_sub(2))
                     .into_iter()
-                    .map(|row| {
-                        let row: String = row.into_iter().map(|piece| piece.text).collect();
-                        Line::styled(format!(" {row}"), color(CREAM))
-                    }),
+                    .map(|row| Line::styled(format!(" {row}"), color(CREAM))),
             );
             let mut buttons = vec![Span::raw(" ")];
             buttons.extend(look::buttons(&names, Some(chosen)));

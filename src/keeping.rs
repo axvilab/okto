@@ -7,6 +7,7 @@ use std::{fs, io};
 use serde_json::{Map, Value};
 
 use crate::account::Account;
+use crate::files;
 use crate::session;
 
 /// A month is what Claude Code does by itself.
@@ -64,14 +65,10 @@ pub fn keep(account: &Account, days: u32) -> io::Result<()> {
     let mut text = serde_json::to_string_pretty(&settings)?;
     text.push('\n');
 
-    // Whole or not at all, with the rights the file had; where the path is a link, the file behind it changes
+    // Where the path is a link, the file behind it changes
     let path = fs::canonicalize(&path).unwrap_or(path);
-    let new = path.with_extension("okto-new");
-    fs::write(&new, text)?;
-    if let Ok(known) = fs::metadata(&path) {
-        fs::set_permissions(&new, known.permissions())?;
-    }
-    fs::rename(new, path)
+
+    files::write_whole(&path, text)
 }
 
 fn path(account: &Account) -> PathBuf {

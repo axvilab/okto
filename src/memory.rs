@@ -1,12 +1,12 @@
 //! What Okto remembers: every word said in the sessions, of all accounts in one SQLite file that never leaves this machine.
 
 use std::collections::HashMap;
+use std::error::Error;
 use std::fs::{self, File, Permissions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::{env, error::Error};
 
 use jiff::Timestamp;
 use regex_lite::Regex;
@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 
 use crate::account::Account;
+use crate::files;
 use crate::session;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -57,11 +58,9 @@ impl Found {
 const VERSION: i32 = 5;
 
 impl Memory {
-    pub fn path(account: &str) -> PathBuf {
-        let base = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        let base = base.unwrap_or_else(|| env::home_dir().unwrap_or_default().join(".local/share"));
-
-        base.join(format!("okto/{account}.db"))
+    /// One for all accounts.
+    pub fn path() -> PathBuf {
+        files::data("personal.db")
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -549,8 +548,7 @@ fn read_to(connection: &Connection, account: &str, session: &str) -> Result<u64>
 /// A SQLite file of Okto's own, for nobody else to read.
 pub fn database(path: &Path) -> Result<Connection> {
     if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+        files::private_folder(folder)?;
     }
     let connection = Connection::open(path)?;
     fs::set_permissions(path, Permissions::from_mode(0o600))?;

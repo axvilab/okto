@@ -6,16 +6,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::memory::Memory;
+use crate::files;
 use crate::session::{Session, State};
 
 pub fn path() -> PathBuf {
-    Memory::path("alive").with_extension("json")
+    files::data("alive.json")
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Alive {
-    /// The run of the computer they were open in. A new one means that all of them have ended with the old.
+    /// The boot id of the computer when this was written. Another one means that all of them have ended since.
     boot: String,
     sessions: Vec<Known>,
     /// Cut off by the last restart and not opened since.
@@ -34,10 +34,7 @@ impl Alive {
         let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
             .to_owned();
-        let before: Self = fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let before: Self = files::read_json(path).unwrap_or_default();
         let open = sessions
             .iter()
             .filter(|session| session.state != State::Closed)
@@ -47,9 +44,7 @@ impl Alive {
             });
         let now = before.next(boot, open.collect());
         if now != before {
-            let new = path.with_extension("new");
-            fs::write(&new, serde_json::to_vec(&now)?)?;
-            fs::rename(new, path)?;
+            files::write_whole(path, serde_json::to_vec(&now)?)?;
         }
 
         Ok(now.cut)
@@ -76,7 +71,7 @@ impl Alive {
         let mut now: Self = serde_json::from_slice(&fs::read(path)?)?;
         now.cut.clear();
 
-        fs::write(path, serde_json::to_vec(&now)?)
+        files::write_whole(path, serde_json::to_vec(&now)?)
     }
 }
 

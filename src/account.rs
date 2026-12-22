@@ -1,9 +1,10 @@
 //! The accounts on this machine: `~/.claude`, and each `~/.claude-<name>` beside it.
 
-use std::fs::{self, Permissions};
+use std::fs::{self};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use crate::files;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -56,8 +57,8 @@ pub fn create(home: &Path, label: &str) -> io::Result<Option<Account>> {
     if name.is_empty() || name == "main" || folder.exists() {
         return Ok(None);
     }
-    fs::create_dir_all(folder.join("projects"))?;
-    fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
+    files::private_folder(&folder)?;
+    fs::create_dir(folder.join("projects"))?;
 
     Ok(Some(Account {
         label: name.clone(),

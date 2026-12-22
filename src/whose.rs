@@ -13,7 +13,6 @@ use crate::input::{self, Input};
 use crate::language::Texts;
 use crate::limits;
 use crate::look::{self, CREAM, HONEY, MINT, SKIN, bold, color};
-use crate::memory::Memory;
 use crate::settings::Settings;
 use crate::start::{self, Rule};
 use crate::{WAIT, screen, scrolled};
@@ -77,7 +76,7 @@ pub fn choose(
     mut picked: usize,
     texts: &Texts,
 ) -> Result<Option<usize>, Box<dyn Error>> {
-    let known = limits::known(&limits::path(&Memory::path("personal")));
+    let known = limits::known(&limits::path());
 
     loop {
         terminal.draw(|frame| {
@@ -91,7 +90,7 @@ pub fn choose(
 
             let width = usize::from(middle.width);
             let rows = accounts.iter().enumerate().map(|(at, account)| {
-                let mark = Span::styled(if at == picked { "▌ " } else { "  " }, color(SKIN));
+                let mark = look::mark(at == picked);
                 let mut left = vec![mark];
                 match known.get(&account.name) {
                     Some(limits) => {
@@ -99,19 +98,17 @@ pub fn choose(
                     }
                     None => left.push(Span::styled(account.label.clone(), bold(CREAM))),
                 }
-                {
-                    let here = if asked.here == Some(at) {
-                        texts.it_is_here
-                    } else {
-                        ""
-                    };
-                    look::spread(
-                        left,
-                        Span::styled(here, color(MINT)),
-                        look::inside(width),
-                        at == picked,
-                    )
-                }
+                let here = if asked.here == Some(at) {
+                    texts.it_is_here
+                } else {
+                    ""
+                };
+                look::spread(
+                    left,
+                    Span::styled(here, color(MINT)),
+                    look::inside(width),
+                    at == picked,
+                )
             });
             let lines = look::card(texts.accounts, SKIN, "", rows.collect(), width);
             let clicks = (0..accounts.len()).map(|at| Some(Input::Pick(at)));

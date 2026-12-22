@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
-use std::{fs, io, thread};
+use std::{io, thread};
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::account::Account;
 use crate::claude;
+use crate::files;
 
 /// Each asking starts Claude Code for a few seconds, so it isn't done often.
 const FRESH: Duration = Duration::from_secs(10 * 60);
@@ -123,29 +124,22 @@ impl Watch {
             is_new = true;
         }
         if is_new && let Ok(bytes) = serde_json::to_vec_pretty(&self.known) {
-            let _ = fs::write(&self.path, bytes);
+            let _ = files::write_whole(&self.path, bytes);
         }
     }
 }
 
 /// The last numbers, as old as they are.
 pub fn known(path: &Path) -> HashMap<String, Limits> {
-    let known = fs::read(path).ok();
-
-    known
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    files::read_json(path).unwrap_or_default()
 }
 
 /// Keeps newer numbers of one account.
 pub fn note(path: &Path, account: &str, limits: &Limits) -> io::Result<()> {
     let mut known = known(path);
     known.insert(account.to_owned(), limits.clone());
-    // Several Claude Codes may write at once: each its own file, then whole in place
-    let new = path.with_extension(format!("{}.new", std::process::id()));
-    fs::write(&new, serde_json::to_vec_pretty(&known)?)?;
 
-    fs::rename(new, path)
+    files::write_whole(path, serde_json::to_vec_pretty(&known)?)
 }
 
 fn ask(account: &Account) -> io::Result<Limits> {
@@ -192,8 +186,8 @@ fn told(answer: &str) -> Limits {
     }
 }
 
-pub fn path(data: &Path) -> PathBuf {
-    data.with_file_name("limits.json")
+pub fn path() -> PathBuf {
+    files::data("limits.json")
 }
 
 #[cfg(test)]

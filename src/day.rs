@@ -9,10 +9,10 @@ use ratatui::text::{Line, Span};
 use crate::account::Account;
 use crate::alive::{self, Alive};
 use crate::emblem::{self, Mood};
+use crate::files;
 use crate::language::Texts;
 use crate::limits::Limits;
 use crate::look::{self, ALARM, CREAM, DUST, HONEY, LINE, MINT, SKIN, WATER, bold, color};
-use crate::memory::Memory;
 use crate::session::{self, Session, State, Transcripts};
 use crate::spending::{Spending, Worked};
 use crate::time;
@@ -117,17 +117,13 @@ impl Day {
     /// With the time spent on each project today.
     pub fn read_whole(accounts: &[Account], known: &mut Known) -> Result<Self, Box<dyn Error>> {
         let mut day = Self::read(accounts, known)?;
-        let mut spending = Spending::open(&Memory::path("spending"))?;
+        let mut spending = Spending::open(&files::data("spending.db"))?;
         spending.learn(accounts)?;
         let now = jiff::Zoned::now();
         day.worked = spending.time_of(now.date(), now.time_zone())?;
         day.hours = spending.hours_of(now.date(), now.time_zone())?;
 
         Ok(day)
-    }
-
-    pub fn is_cut(&self) -> bool {
-        self.count(Part::Cut) > 0
     }
 
     pub fn is_working(&self) -> bool {
@@ -153,8 +149,9 @@ impl Day {
     ) -> Vec<Line<'static>> {
         let now = jiff::Zoned::now().strftime("%d.%m · %H:%M").to_string();
         let waiting = self.count(Part::Waiting);
-        let (says, tone) = if self.is_cut() {
-            (format!("{} · {}", texts.cut, self.count(Part::Cut)), ALARM)
+        let cut = self.count(Part::Cut);
+        let (says, tone) = if cut > 0 {
+            (format!("{} · {cut}", texts.cut), ALARM)
         } else if waiting > 0 {
             (format!("{} · {waiting}", texts.waiting), HONEY)
         } else if self.is_working() {
@@ -253,7 +250,7 @@ impl Day {
                 row(&mut lines, session, marks, texts, look::inside(width));
                 // What can be done with the picked one stands right under it
                 if picked == Some(at) && !names.is_empty() {
-                    let mark = Span::styled("▌ ", color(SKIN));
+                    let mark = look::mark(true);
                     let inside = look::inside(width);
                     // Air above and under, so that they don't drown among the rows
                     let air = look::spread(vec![mark.clone()], Span::raw(""), inside, true);

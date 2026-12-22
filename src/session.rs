@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::account::Account;
+use crate::files;
 
 /// A transcript grows to hundreds of megabytes; its last part says how it stands.
 const TAIL: u64 = 3_000_000;
@@ -213,7 +214,7 @@ fn asked_for(account: &Account, id: &str) -> Option<String> {
         .join("jobs")
         .join(id.get(..8)?)
         .join("state.json");
-    let job: Job = serde_json::from_slice(&fs::read(state).ok()?).ok()?;
+    let job: Job = files::read_json(&state)?;
 
     job.needs.filter(|needs| !needs.is_empty())
 }
@@ -234,7 +235,7 @@ fn first_words(said: &Said) -> Option<String> {
 
 /// One session of an account, however old.
 pub fn one(account: &Account, id: &str) -> io::Result<Option<Session>> {
-    file(account, id)?
+    transcript(account, id)?
         .map(|path| {
             let running = running(&account.folder);
             read(&path, account, &running, &mut Transcripts::default())
@@ -247,19 +248,20 @@ pub fn can_enter(session: &Session) -> bool {
     session.state == State::Closed || session.is_background
 }
 
-fn file(account: &Account, id: &str) -> io::Result<Option<PathBuf>> {
+/// Where a talk is written down.
+pub fn transcript(account: &Account, id: &str) -> io::Result<Option<PathBuf>> {
     let mut files = transcripts(&account.folder)?.into_iter();
 
     Ok(files.find(|path| path.file_stem().is_some_and(|name| name == id)))
 }
 
 pub fn length(account: &Account, id: &str) -> io::Result<u64> {
-    file(account, id)?.map_or(Ok(0), |path| Ok(fs::metadata(path)?.len()))
+    transcript(account, id)?.map_or(Ok(0), |path| Ok(fs::metadata(path)?.len()))
 }
 
 /// Whether the user's words are written down after a place in the file: taken at once, or waiting for Claude to be done.
 pub fn was_told(account: &Account, id: &str, after: u64, words: &str) -> io::Result<bool> {
-    let Some(path) = file(account, id)? else {
+    let Some(path) = transcript(account, id)? else {
         return Ok(false);
     };
     let written = tail(&path, fs::metadata(&path)?.len().saturating_sub(after))?;
@@ -321,7 +323,7 @@ fn processes(account: &Path) -> Vec<Running> {
     });
 
     files
-        .filter_map(|path| serde_json::from_slice::<Running>(&fs::read(path).ok()?).ok())
+        .filter_map(|path| files::read_json::<Running>(&path))
         .filter(|session| Path::new(&format!("/proc/{}", session.pid)).exists())
         .collect()
 }
@@ -329,7 +331,7 @@ fn processes(account: &Path) -> Vec<Running> {
 /// The process that holds a talk in a window and does nothing now. None when Claude or an agent of his is at work
 /// there, and when the number went to another program since.
 pub fn idle_window(account: &Account, id: &str) -> Option<u32> {
-    if !helpers(&file(account, id).ok()??).is_empty() {
+    if !helpers(&transcript(account, id).ok()??).is_empty() {
         return None;
     }
     let is_it = |session: &Running| {
@@ -384,7 +386,7 @@ fn tail(path: &Path, bytes_from_the_end: u64) -> io::Result<String> {
 pub fn told(account: &Account, id: &str) -> io::Result<Vec<Event>> {
     const MUCH: u64 = 12_000_000;
 
-    let Some(path) = file(account, id)? else {
+    let Some(path) = transcript(account, id)? else {
         return Ok(Vec::new());
     };
     let entries = tail(&path, MUCH)?;
@@ -526,9 +528,7 @@ fn helpers(transcript: &Path) -> Vec<Helper> {
         if !written.is_ok_and(|at| at.elapsed().unwrap_or_default() < SILENT) {
             continue;
         }
-        let helper = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<About>(&bytes).ok());
+        let helper = files::read_json::<About>(&path);
         if let Some(helper) = helper.filter(|helper| !helper.finished) {
             helpers.push(Helper {
                 asked: helper.description.unwrap_or_else(|| id.to_owned()),

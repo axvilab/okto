@@ -13,7 +13,6 @@ use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 
 use crate::account::{self, Account};
-use crate::memory::Memory;
 use crate::session::{self, Session};
 use crate::settings::Settings;
 use crate::{limits, start, status, whose};
@@ -23,9 +22,9 @@ const SHORT: usize = 8;
 
 /// Whether Claude Code has it among its background ones. Such a talk is entered as it is; resumed, it would become a copy.
 pub fn is_kept(session: &Session) -> bool {
-    let short = session.id.get(..SHORT).unwrap_or(&session.id);
+    let job = session.account.folder.join("jobs").join(short(session));
 
-    session.is_background || session.account.folder.join("jobs").join(short).is_dir()
+    session.is_background || job.is_dir()
 }
 
 /// A talk that ended goes on in the background with these words.
@@ -102,15 +101,11 @@ pub fn begin(account: &Account, folder: &Path) -> io::Result<Option<String>> {
 
 /// Enters a talk. It is kept by Claude Code in the background, so that it lives on without this window.
 pub fn enter(session: &Session) -> io::Result<()> {
-    let account = &session.account;
-    let short = session.id.get(..SHORT).unwrap_or(&session.id);
-    if is_kept(session)
-        || in_background(account, &session.cwd, &["--resume", &session.id])?.is_some()
-    {
-        attach(account, short)
+    if keep(session)? {
+        attach(&session.account, short(session))
     } else {
         // An older Claude Code has no background
-        command(account)?
+        command(&session.account)?
             .args(["--resume", &session.id])
             .current_dir(&session.cwd)
             .status()
@@ -120,13 +115,11 @@ pub fn enter(session: &Session) -> io::Result<()> {
 
 /// Opens a talk without going into it.
 pub fn raise(session: &Session) -> io::Result<bool> {
-    let account = &session.account;
-    let short = session.id.get(..SHORT).unwrap_or(&session.id);
     if is_kept(session) {
-        return quietly(account, &["respawn", short]);
+        return quietly(&session.account, &["respawn", short(session)]);
     }
 
-    Ok(in_background(account, &session.cwd, &["--resume", &session.id])?.is_some())
+    keep(session)
 }
 
 /// A new talk in a folder.
@@ -171,11 +164,7 @@ pub fn begin_from(account: &Account, folder: &Path, record: &Path) -> io::Result
 
 /// Ends the process; the talk stays and can be entered again.
 pub fn stop(session: &Session) -> io::Result<()> {
-    quietly(
-        &session.account,
-        &["stop", session.id.get(..SHORT).unwrap_or(&session.id)],
-    )
-    .map(drop)
+    quietly(&session.account, &["stop", short(session)]).map(drop)
 }
 
 /// Ctrl+Z in it comes back here.
@@ -373,11 +362,7 @@ fn account_for(arguments: &[OsString]) -> Whose {
         .position(|argument| argument == "--resume" || argument == "-r");
     if let Some(id) = resumed.and_then(|at| arguments.get(at + 1)?.to_str()) {
         let has = |account: &&Account| {
-            session::transcripts(&account.folder).is_ok_and(|files| {
-                files
-                    .iter()
-                    .any(|file| file.file_stem().is_some_and(|name| name == id))
-            })
+            session::transcript(account, id).is_ok_and(|transcript| transcript.is_some())
         };
         if let Some(account) = accounts.iter().find(has) {
             return Whose::Known(account.clone());
@@ -398,7 +383,7 @@ fn account_for(arguments: &[OsString]) -> Whose {
 fn nearly_spent(account: &str) -> Option<String> {
     const LITTLE_LEFT: u8 = 85;
 
-    let limits = limits::known(&limits::path(&Memory::path("personal"))).remove(account)?;
+    let limits = limits::known(&limits::path()).remove(account)?;
     let today = jiff::Zoned::now().date();
     let session = limits
         .session

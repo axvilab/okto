@@ -10,11 +10,12 @@ use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::account::Account;
+use crate::files;
 use crate::input::{self, Input};
 use crate::language::Texts;
-use crate::look::{self, CREAM, DUST, HONEY, LINE, SKIN, bold, color};
+use crate::look::{self, CREAM, DUST, LINE, SKIN, bold, color};
 use crate::meaning::Asker;
-use crate::memory::{Found, Memory, Piece};
+use crate::memory::{Found, Memory};
 use crate::spending::Spending;
 use crate::{screen, time};
 
@@ -30,7 +31,7 @@ pub fn show(
     words: String,
     texts: &Texts,
 ) -> Result<Option<Found>, Box<dyn Error>> {
-    let mut memory = Memory::open(&Memory::path("personal"))?;
+    let mut memory = Memory::open(&Memory::path())?;
     memory.learn(accounts)?;
     let name = texts.recall.trim_start_matches("/ ").to_uppercase();
     let latest = memory.recall("", ANSWERS)?;
@@ -45,7 +46,7 @@ pub fn today(
     project: &str,
 ) -> Result<Vec<Found>, Box<dyn Error>> {
     memory.learn(accounts)?;
-    let spending = Spending::open(&Memory::path("spending"))?;
+    let spending = Spending::open(&files::data("spending.db"))?;
     let mut found = Vec::new();
     for (asked_at, talk) in memory.since(jiff::Zoned::now().start_of_day()?.timestamp())? {
         if spending.was_at(&talk.session, project, asked_at, talk.at)? {
@@ -226,7 +227,7 @@ fn in_list(
     texts: &Texts,
     width: usize,
 ) -> [Line<'static>; 3] {
-    let mark = Span::styled(if is_picked { "▌ " } else { "  " }, color(SKIN));
+    let mark = look::mark(is_picked);
     let about = found.asked.as_deref().unwrap_or(&found.text);
     let about = about.lines().next().unwrap_or_default().to_owned();
     let name = vec![
@@ -256,32 +257,16 @@ fn in_list(
 fn whole(found: &Found, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(asked) = &found.asked {
-        let asked = [Piece {
-            text: asked.replace('\n', " "),
-            is_found: false,
-        }];
-        let rows = look::wrap(&asked, width.saturating_sub(2))
-            .into_iter()
-            .take(ASKED);
-        lines.extend(rows.enumerate().map(|(at, row)| {
+        let rows = look::wrap_text(&asked.replace('\n', " "), width.saturating_sub(2));
+        lines.extend(rows.into_iter().take(ASKED).enumerate().map(|(at, row)| {
             let mark = if at == 0 { "› " } else { "  " };
-            let text: String = row.into_iter().map(|piece| piece.text).collect();
-            Line::styled(format!("{mark}{text}"), color(SKIN))
+            Line::styled(format!("{mark}{row}"), color(SKIN))
         }));
     }
     lines.push(Line::styled("─".repeat(width), color(LINE)));
     for line in found.text.lines() {
         for row in look::wrap(&found.marked(line), width) {
-            lines.push(Line::from_iter(row.into_iter().map(|piece| {
-                Span::styled(
-                    piece.text,
-                    if piece.is_found {
-                        bold(HONEY)
-                    } else {
-                        color(CREAM)
-                    },
-                )
-            })));
+            lines.push(Line::from_iter(look::found(row)));
         }
         lines.push(Line::default());
     }

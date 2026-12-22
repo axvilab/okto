@@ -4,12 +4,12 @@ use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::{fs, thread};
+use std::thread;
 
 use jiff::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
-use crate::memory::Memory;
+use crate::files;
 
 const NEWEST: &str = "https://github.com/axvilab/okto/releases/latest";
 const INSTALL: &str = "https://raw.githubusercontent.com/axvilab/okto/main/install.sh";
@@ -23,14 +23,11 @@ struct Told {
 }
 
 fn path() -> PathBuf {
-    Memory::path("personal").with_file_name("newest.json")
+    files::data("newest.json")
 }
 
 fn told(path: &Path) -> Told {
-    let told = fs::read(path).ok();
-
-    told.and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    files::read_json(path).unwrap_or_default()
 }
 
 /// The newest version, when it is newer than this one.
@@ -64,7 +61,7 @@ pub fn ask_once_a_day() {
 fn keep(path: &Path, version: String) {
     let at = Timestamp::now();
     if let Ok(bytes) = serde_json::to_vec(&Told { at, version }) {
-        let _ = fs::write(path, bytes);
+        let _ = files::write_whole(path, bytes);
     }
 }
 

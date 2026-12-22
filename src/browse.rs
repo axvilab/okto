@@ -245,7 +245,7 @@ fn draw(
                 Row::Inner(name) => (format!("{name}/"), color(CREAM)),
                 Row::Make(name) => (format!("+ {}: {name}", texts.make_here), bold(MINT)),
             };
-            let mark = Span::styled(if is_picked { "▌ " } else { "  " }, color(SKIN));
+            let mark = look::mark(is_picked);
             look::spread(
                 vec![mark, Span::styled(text, tone)],
                 Span::raw(""),

@@ -1,4 +1,4 @@
-//! Keys and the mouse. What can be clicked is told while the screen is drawn, and a click gives the same as its key.
+//! Keys and the mouse. What can be click is told while the screen is drawn, and a click gives the same as its key.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -20,7 +20,7 @@ use crate::look;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     Key(KeyCode),
-    /// A button clicked: it does what its key does, whichever button the arrows stand on.
+    /// A button click: it does what its key does, whichever button the arrows stand on.
     Press(KeyCode),
     /// A text came from the clipboard whole: `pasted` gives it.
     Paste,
@@ -86,13 +86,13 @@ pub fn pasted() -> String {
     PASTED.take()
 }
 
-/// Before a screen is drawn: nothing on it can be clicked yet.
+/// Before a screen is drawn: nothing on it can be click yet.
 pub fn forget_spots() {
     SPOTS.with_borrow_mut(Vec::clear);
     TEXT.set(Rect::ZERO);
 }
 
-/// A place drawn just now that gives `input` when clicked; it lights up under the mouse.
+/// A place drawn just now that gives `input` when click; it lights up under the mouse.
 pub fn spot(frame: &mut Frame, area: Rect, input: Input) {
     let area = area.intersection(frame.area());
     if MOUSE.get().is_some_and(|mouse| area.contains(mouse)) {
@@ -170,7 +170,7 @@ pub fn latin(letter: char) -> char {
 
 /// What the mouse stands on now.
 pub fn under_mouse() -> Option<Input> {
-    MOUSE.get().and_then(clicked)
+    MOUSE.get().and_then(click)
 }
 
 /// The keys at the foot of a screen, each of them a button.
@@ -182,7 +182,7 @@ pub fn keys(frame: &mut Frame, area: Rect, keys: &[&str]) {
         let button = width(name) + 2;
         if let Some(code) = code(name) {
             spot(frame, Rect::new(x, area.y, button, 1), Input::Key(code));
-            // What it does can be clicked too, only the key lights up
+            // What it does can be click too, only the key lights up
             let does = Rect::new(x + button, area.y, width(does) + 1, 1).intersection(area);
             SPOTS.with_borrow_mut(|spots| spots.push((does, Input::Key(code))));
         }
@@ -218,12 +218,7 @@ pub fn event(wait: Duration) -> io::Result<Option<Event>> {
     Ok(Some(event))
 }
 
-/// What a click at a place gives.
-pub fn click(at: Position) -> Option<Input> {
-    clicked(at)
-}
-
-/// A place that gives `input` when clicked and doesn't light up: what is drawn there has colours of its own.
+/// A place that gives `input` when click and doesn't light up: what is drawn there has colours of its own.
 pub fn quiet_spot(area: Rect, input: Input) {
     SPOTS.with_borrow_mut(|spots| spots.push((area, input)));
 }
@@ -249,7 +244,7 @@ pub fn next(wait: Duration) -> io::Result<Option<Input>> {
                 MOUSE.set(Some(at));
                 let is_text = TEXT.get().contains(at);
                 match mouse.kind {
-                    MouseEventKind::Down(MouseButton::Left) => return Ok(clicked(at)),
+                    MouseEventKind::Down(MouseButton::Left) => return Ok(click(at)),
                     MouseEventKind::ScrollUp if is_text => {
                         return Ok(Some(Input::Key(KeyCode::PageUp)));
                     }
@@ -270,7 +265,8 @@ pub fn next(wait: Duration) -> io::Result<Option<Input>> {
     }
 }
 
-fn clicked(at: Position) -> Option<Input> {
+/// What a click at a place gives.
+pub fn click(at: Position) -> Option<Input> {
     SPOTS.with_borrow(|spots| {
         // A button on a row is smaller than the row
         let under = spots.iter().filter(|(area, _)| area.contains(at));
@@ -287,7 +283,7 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
     use ratatui::layout::{Position, Rect};
 
-    use super::{Input, clicked, forget_spots, keys, latin, rows};
+    use super::{Input, click, forget_spots, keys, latin, rows};
 
     #[test]
     fn a_key_is_the_same_on_every_keyboard() {
@@ -322,7 +318,7 @@ mod tests {
             .collect();
         let at = |text: &str| {
             let before = screen.split_once(text).unwrap().0.chars().count();
-            clicked(Position::new(u16::try_from(before).unwrap(), 5))
+            click(Position::new(u16::try_from(before).unwrap(), 5))
         };
 
         assert_eq!(at("Enter"), Some(Input::Key(KeyCode::Enter)));
@@ -330,9 +326,9 @@ mod tests {
         assert_eq!(at("N"), Some(Input::Key(KeyCode::Char('n'))));
         assert_eq!(at("сесія"), Some(Input::Key(KeyCode::Char('n'))));
         assert_eq!(at("↑↓"), None);
-        assert_eq!(clicked(Position::new(5, 1)), Some(Input::Pick(0)));
-        assert_eq!(clicked(Position::new(5, 2)), None);
-        assert_eq!(clicked(Position::new(5, 3)), Some(Input::Pick(1)));
-        assert_eq!(clicked(Position::new(0, 1)), None, "the edge of the card");
+        assert_eq!(click(Position::new(5, 1)), Some(Input::Pick(0)));
+        assert_eq!(click(Position::new(5, 2)), None);
+        assert_eq!(click(Position::new(5, 3)), Some(Input::Pick(1)));
+        assert_eq!(click(Position::new(0, 1)), None, "the edge of the card");
     }
 }

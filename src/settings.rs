@@ -1,7 +1,6 @@
 //! What the user chose, kept in `~/.config/okto/settings.json`.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -9,6 +8,7 @@ use jiff::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
 use crate::account::Account;
+use crate::files;
 use crate::session::Session;
 use crate::start::Rule;
 
@@ -31,12 +31,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn path() -> PathBuf {
-        let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let base = base.unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        });
-
-        base.join("okto/settings.json")
+        files::config("settings.json")
     }
 
     /// No file yet means nothing was chosen; a file that can't be read is an error, not a reason to lose it.
@@ -75,14 +70,11 @@ impl Settings {
 
     pub fn write(&self, path: &Path) -> io::Result<()> {
         if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
             // The names of talks and folders are nobody else's business
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+            files::private_folder(folder)?;
         }
-        // Whole or not at all, should the power go out half way
-        let new = path.with_extension("new");
-        fs::write(&new, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(new, path)
+
+        files::write_whole(path, serde_json::to_vec_pretty(self)?)
     }
 }
 

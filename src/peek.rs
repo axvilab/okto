@@ -4,7 +4,6 @@ use ratatui::text::{Line, Span};
 
 use crate::language::Texts;
 use crate::look::{self, CREAM, DUST, HONEY, LINE, MINT, SKIN, WATER, bold, color};
-use crate::memory::Piece;
 use crate::session::{self, Event, Session};
 
 /// A long request is told by its beginning: the rest of the room is for what came of it.
@@ -99,21 +98,8 @@ fn below(
     };
     let mut rows: Vec<Line> = format!("{words}▏")
         .split('\n')
-        .flat_map(|line| {
-            look::wrap(
-                &[Piece {
-                    text: line.to_owned(),
-                    is_found: false,
-                }],
-                width.saturating_sub(2),
-            )
-        })
-        .map(|row| {
-            Line::styled(
-                row.into_iter().map(|piece| piece.text).collect::<String>(),
-                color(CREAM),
-            )
-        })
+        .flat_map(|line| look::wrap_text(line, width.saturating_sub(2)))
+        .map(|row| Line::styled(row, color(CREAM)))
         .collect();
     let mut rows = rows.split_off(rows.len().saturating_sub(WORDS_ROWS));
     for (at, row) in rows.iter_mut().enumerate() {
@@ -136,18 +122,9 @@ fn told(text: &str, width: usize) -> Vec<Line<'static>> {
 
     lines
         .flat_map(|line| {
-            let line = look::plain(line);
+            let rows = look::wrap_text(&look::plain(line), width);
             // A word as long as an address is cut, never pushed over the edge
-            look::wrap(
-                &[Piece {
-                    text: line,
-                    is_found: false,
-                }],
-                width,
-            )
-            .into_iter()
-            .map(move |row| {
-                let row: String = row.into_iter().map(|piece| piece.text).collect();
+            rows.into_iter().map(move |row| {
                 Line::styled(
                     look::column(&row, width).trim_end().to_owned(),
                     color(CREAM),

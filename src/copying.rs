@@ -14,7 +14,6 @@ use ratatui::widgets::Paragraph;
 
 use crate::language::Texts;
 use crate::look::{self, CREAM, DUST, HONEY, MINT, SKIN, WATER, bold, color};
-use crate::memory::Piece;
 use crate::session::{self, Event, Session};
 use crate::{clipboard, input, screen};
 
@@ -359,24 +358,10 @@ fn lay_out(parts: &[Part], width: usize, texts: &Texts) -> Vec<(Line<'static>, O
             } else {
                 (look::plain(line), CREAM)
             };
-            rows.extend(
-                look::wrap(
-                    &[Piece {
-                        text: line,
-                        is_found: false,
-                    }],
-                    width,
-                )
-                .into_iter()
-                .map(|row| {
-                    let row: String = row.into_iter().map(|piece| piece.text).collect();
-                    (
-                        Line::styled(row.clone(), color(tone))
-                            .spans(vec![Span::styled(row, color(tone))]),
-                        Owner::Part(at),
-                    )
-                }),
-            );
+            rows.extend(look::wrap_text(&line, width).into_iter().map(|row| {
+                let row = Line::from(Span::styled(row, color(tone)));
+                (row, Owner::Part(at))
+            }));
         }
         rows.push((Line::default(), Owner::Nobody));
     }

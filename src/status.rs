@@ -14,7 +14,6 @@ use crate::account::Account;
 use crate::day::limits_row;
 use crate::limits::{self, Limit, Limits};
 use crate::look::{self, ALARM, CREAM, DUST, HONEY, LINE, MINT, WATER, bold, color};
-use crate::memory::Memory;
 
 /// What Claude Code tells: code.claude.com/docs/en/statusline. Anything may be missing.
 #[derive(Default, Deserialize)]
@@ -80,7 +79,7 @@ pub fn line(accounts: &[Account]) -> Result<Line<'static>, Box<dyn Error>> {
         None => account.is_main(),
     });
 
-    let path = limits::path(&Memory::path("personal"));
+    let path = limits::path();
     let mut known = account.and_then(|account| limits::known(&path).remove(&account.name));
     if let (Some(account), Some(rates)) = (account, &told.rate_limits) {
         let fresh = rates.limits(&TimeZone::system());

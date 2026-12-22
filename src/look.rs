@@ -285,7 +285,37 @@ pub fn plain(line: &str) -> String {
         .replace('\t', "    ")
 }
 
+/// Stands before a row: the picked one is marked.
+pub fn mark(is_picked: bool) -> Span<'static> {
+    Span::styled(if is_picked { "▌ " } else { "  " }, color(SKIN))
+}
+
+/// The words that were looked for stand out.
+pub fn found(row: Vec<Piece>) -> impl Iterator<Item = Span<'static>> {
+    row.into_iter().map(|piece| {
+        let style = if piece.is_found {
+            bold(HONEY)
+        } else {
+            color(CREAM)
+        };
+        Span::styled(piece.text, style)
+    })
+}
+
 /// Breaks a text into rows no wider than `width`, at spaces.
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let text = [Piece {
+        text: text.to_owned(),
+        is_found: false,
+    }];
+
+    wrap(&text, width)
+        .into_iter()
+        .map(|row| row.into_iter().map(|piece| piece.text).collect())
+        .collect()
+}
+
+/// The same for a text in which some words were found.
 pub fn wrap(pieces: &[Piece], width: usize) -> Vec<Vec<Piece>> {
     let mut rows: Vec<Vec<Piece>> = vec![Vec::new()];
     let mut used = 0;
@@ -321,8 +351,7 @@ mod tests {
 
     use ratatui::text::Line;
 
-    use super::{SKIN, bar, card, column, fit, inside, spread, wide, wrap};
-    use crate::memory::Piece;
+    use super::{SKIN, bar, card, column, fit, inside, spread, wide, wrap_text};
 
     #[test]
     fn a_row_fills_exactly_its_width() {
@@ -390,13 +419,8 @@ mod tests {
 
     #[test]
     fn a_wrapped_row_is_never_wider() {
-        let text = [Piece {
-            text: "one two three four five six seven eight".to_owned(),
-            is_found: false,
-        }];
         for width in 5..30 {
-            for row in wrap(&text, width) {
-                let row: String = row.into_iter().map(|piece| piece.text).collect();
+            for row in wrap_text("one two three four five six seven eight", width) {
                 assert!(wide(&row) <= width, "{width}: `{row}`");
             }
         }
