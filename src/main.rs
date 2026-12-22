@@ -84,123 +84,134 @@ fn main() -> ExitCode {
     }
 }
 
+const HELP: &str = "\
+okto            the day: what waits, what works, what is done
+okto new        Claude Code in this folder, on the account you pick (or: okto n)
+okto claude     Claude Code in this folder, on the account the folder belongs to
+okto recall     look through the talks, or: okto recall <words> (or: okto r)
+okto update     take the newest version; the talks go on";
+
 fn run_okto() -> Result<(), Box<dyn Error>> {
     // Under the name `claude`, or as `okto claude`, it only picks the account and steps aside
     let mut typed = std::env::args_os();
-    let is_claude = typed
+    if typed
         .next()
-        .is_some_and(|name| Path::new(&name).ends_with("claude"));
-    if is_claude {
-        return Err(claude::become_claude(typed.collect()).into());
-    }
-    if typed.next().is_some_and(|first| first == "claude") {
+        .is_some_and(|name| Path::new(&name).ends_with("claude"))
+        || typed.next().is_some_and(|first| first == "claude")
+    {
         return Err(claude::become_claude(typed.collect()).into());
     }
 
     let mut arguments = std::env::args().skip(1);
-    let first = arguments.next();
+    let first = arguments.next().unwrap_or_default();
     // These work before Claude Code ever ran here
-    if matches!(first.as_deref(), Some("help" | "--help" | "-h")) {
-        println!("okto            the day: what waits, what works, what is done");
-        println!(
-            "okto new        Claude Code in this folder, on the account you pick (or: okto n)"
-        );
-        println!(
-            "okto claude     Claude Code in this folder, on the account the folder belongs to"
-        );
-        println!("okto recall     look through the talks, or: okto recall <words> (or: okto r)");
-        println!("okto update     take the newest version; the talks go on");
-        return Ok(());
+    match first.as_str() {
+        "help" | "--help" | "-h" => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        "--version" | "-V" => {
+            println!("okto {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        "update" => return renew::update(),
+        _ => {}
     }
-    if first.as_deref() == Some("update") {
-        return renew::update();
-    }
-    if matches!(first.as_deref(), Some("--version" | "-V")) {
-        println!("okto {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
+
     let mut accounts = account::all(&PathBuf::from(std::env::var("HOME")?))?;
     let mut settings = Settings::read(&Settings::path())?;
     settings.name(&mut accounts);
     if accounts.is_empty() {
         return Err("Claude Code hasn't run here yet. Start `claude` once, then come back".into());
     }
+    let texts = Texts::of(settings.language.as_deref());
 
-    if matches!(first.as_deref(), Some("recall" | "r")) {
-        let words = arguments.collect::<Vec<_>>().join(" ");
-        if io::stdout().is_terminal() {
+    match first.as_str() {
+        "" => {
             let mut terminal = input::open_screen()?;
-            let result = remember(
-                &mut terminal,
-                &accounts,
-                words,
-                Texts::of(settings.language.as_deref()),
-            );
+            let result = show(&mut terminal, accounts, settings);
             input::close_screen();
-            // There is no list here for it to stand beside
-            if let Opened::Here(account, short) = result? {
-                claude::attach(&account, &short)?;
-            }
-            return Ok(());
+            result
         }
-        return match answer(&accounts, &words, Texts::of(settings.language.as_deref())) {
+        "new" | "n" => begin_here(&accounts, &mut settings),
+        "recall" | "r" => {
+            let words = arguments.collect::<Vec<_>>().join(" ");
+            recall_words(&accounts, words, texts)
+        }
+        "statusline" => {
+            let mut lines = vec![status::line(&accounts)?];
+            if arguments.next().as_deref() == Some("back") {
+                lines.push(Line::styled(status::WAY_BACK, color(SKIN)));
+            }
+            Ok(print_as(&lines, true)?)
+        }
+        // What a window of its own runs: `okto enter <account> <id>`
+        "enter" => {
+            let account = arguments.next().unwrap_or_default();
+            let session = talk(&accounts, &account, &arguments.next().unwrap_or_default())?;
+            Ok(claude::enter(&session.ok_or("there is no such talk")?)?)
+        }
+        "--text" => print_day(&accounts, texts),
+        unknown => Err(format!("there is no `okto {unknown}`; see `okto help`").into()),
+    }
+}
+
+fn begin_here(accounts: &[Account], settings: &mut Settings) -> Result<(), Box<dyn Error>> {
+    let mut terminal = input::open_screen()?;
+    let chosen = start_here(&mut terminal, accounts, settings);
+    input::close_screen();
+    if let Some((account, folder)) = chosen? {
+        whose::keep(&folder, &account, settings)?;
+        claude::start(&account, &folder)?;
+    }
+
+    Ok(())
+}
+
+/// On a screen when somebody looks at it, as plain lines when another program reads them.
+fn recall_words(accounts: &[Account], words: String, texts: &Texts) -> Result<(), Box<dyn Error>> {
+    if !io::stdout().is_terminal() {
+        return match answer(accounts, &words, texts) {
             // `okto recall … | head` has read all it wanted
             Err(error) if is_closed(error.as_ref()) => Ok(()),
             result => result,
         };
     }
-    if matches!(first.as_deref(), Some("new" | "n")) {
-        let mut terminal = input::open_screen()?;
-        let chosen = start_here(&mut terminal, &accounts, &settings);
-        input::close_screen();
-        if let Some((account, folder)) = chosen? {
-            whose::keep(&folder, &account, &mut settings)?;
-            claude::start(&account, &folder)?;
-        }
-        return Ok(());
-    }
-    if first.as_deref() == Some("statusline") {
-        let mut lines = vec![status::line(&accounts)?];
-        if arguments.next().as_deref() == Some("back") {
-            lines.push(Line::styled(status::WAY_BACK, color(SKIN)));
-        }
-        return Ok(print_as(&lines, true)?);
-    }
-    // In a window of its own: `okto enter <account> <id>`
-    if first.as_deref() == Some("enter") {
-        let (account, id) = (
-            arguments.next().unwrap_or_default(),
-            arguments.next().unwrap_or_default(),
-        );
-        let account = accounts.iter().find(|known| known.name == account);
-        let session = account
-            .map(|account| session::one(account, &id))
-            .transpose()?
-            .flatten();
-        return Ok(claude::enter(&session.ok_or("there is no such talk")?)?);
-    }
-    if let Some(unknown) = first.as_deref().filter(|first| !first.starts_with("--")) {
-        return Err(format!("there is no `okto {unknown}`; see `okto help`").into());
-    }
-    if first.as_deref() == Some("--text") {
-        let texts = Texts::of(settings.language.as_deref());
-        let day = Day::read_whole(&accounts, &mut Known::default())?;
-        for line in [
-            day.heading(0, &[], None, texts, 90),
-            day.sessions((None, &[], 0), 0, texts, 90).0,
-            day.day_card(None, texts, 90).0,
-        ]
-        .concat()
-        {
-            println!("{line}");
-        }
-        return Ok(());
-    }
 
     let mut terminal = input::open_screen()?;
-    let result = show(&mut terminal, accounts, settings);
+    let result = remember(&mut terminal, accounts, words, texts);
     input::close_screen();
-    result
+    // There is no list here for it to stand beside
+    if let Opened::Here(account, short) = result? {
+        claude::attach(&account, &short)?;
+    }
+
+    Ok(())
+}
+
+fn print_day(accounts: &[Account], texts: &Texts) -> Result<(), Box<dyn Error>> {
+    let day = Day::read_whole(accounts, &mut Known::default())?;
+    for line in [
+        day.heading(0, &[], None, texts, 90),
+        day.sessions((None, &[], 0), 0, texts, 90).0,
+        day.day_card(None, texts, 90).0,
+    ]
+    .concat()
+    {
+        println!("{line}");
+    }
+
+    Ok(())
+}
+
+/// A talk by the name of its account and its id.
+fn talk(accounts: &[Account], account: &str, id: &str) -> io::Result<Option<Session>> {
+    let account = accounts.iter().find(|known| known.name == account);
+
+    Ok(account
+        .map(|account| session::one(account, id))
+        .transpose()?
+        .flatten())
 }
 
 /// `okto new`: the folder is the one the terminal is in, the account is picked.
@@ -941,12 +952,7 @@ fn enter(
     (account, id): (&str, &str),
     texts: &Texts,
 ) -> Result<Opened, Box<dyn Error>> {
-    let account = accounts.iter().find(|known| known.name == account);
-    let session = account
-        .map(|account| session::one(account, id))
-        .transpose()?
-        .flatten();
-    match session {
+    match talk(accounts, account, id)? {
         Some(session) => open(terminal, &session, texts),
         None => go_on_from_record(terminal, accounts, id, texts),
     }
