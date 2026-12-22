@@ -1,8 +1,10 @@
+![Okto: a purple octopus deep in the sea holds a talk or a terminal in each arm, starfish and small fish around it](docs/okto.jpg)
+
 # Okto
 
 A terminal home for your [Claude Code](https://claude.com/claude-code) talks. One octopus, an arm for each talk: it shows what waits for you, what is at work, and remembers everything that was said.
 
-![Okto: a talk waits for an answer, two are at work with their agents, and the day's projects stand on the right](docs/day.png)
+![A tour of Okto: the talks of the day, a look into one of them, a search through all of them, and the costs](docs/tour.gif)
 
 ## What it does
 
@@ -13,6 +15,8 @@ A terminal home for your [Claude Code](https://claude.com/claude-code) talks. On
 - **Several accounts.** Each folder belongs to one, and plain `claude` picks the right one by itself. A talk can go on from another account when a limit is near.
 - **Counts.** Hours by project, limits, tokens and what it would cost at API prices.
 - **Keys, mouse, twelve languages.** Every action is a button with a hint, so there is nothing to learn by heart.
+
+![Okto's search: every talk where the word was said, and the whole answer on the right](docs/search.png)
 
 ![Okto's cost screen: thirty days, tokens, projects, models and accounts](docs/cost.png)
 
