@@ -12,6 +12,7 @@ use ratatui::crossterm::event::KeyCode;
 use crate::account::Account;
 use crate::alive::{self, Alive};
 use crate::day::{Day, Known};
+use crate::day_view::{MENU, Place, Shown, draw_day};
 use crate::input::{self, Input};
 use crate::language::{Texts, named};
 use crate::limits::Watch;
@@ -19,9 +20,9 @@ use crate::session::{Session, State, can_enter};
 use crate::settings::Settings;
 use crate::window::{Question, Window};
 use crate::{
-    ANSWER, BEAT, CALM, INTO_THE_WINDOW, MENU, Opened, PAGE, Place, REFRESH, Sending, Shown, Stay,
-    about, actions, answers, can_take, can_write, close, draw_day, hand_over, is_chosen, is_of,
-    is_wide, open, remember, stay, told_version, where_to_go_on,
+    ANSWER, BEAT, CALM, INTO_THE_WINDOW, Opened, PAGE, REFRESH, Sending, Stay, about, actions,
+    answers, can_take, can_write, close, hand_over, is_chosen, is_of, is_wide, open, remember,
+    stay, told_version, where_to_go_on,
 };
 use crate::{carry, claude, configure, confirm, copying, cost, limits, meaning, start, whose};
 

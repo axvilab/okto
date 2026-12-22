@@ -10,6 +10,7 @@ mod copying;
 mod cost;
 mod day;
 mod day_screen;
+mod day_view;
 mod emblem;
 mod files;
 mod input;
@@ -46,9 +47,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
-use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 
 use account::Account;
@@ -56,7 +57,7 @@ use day::{Day, Known};
 use input::Input;
 use language::{Texts, named};
 use limits::Limits;
-use look::{CREAM, DUST, HONEY, MINT, SKIN, bold, color};
+use look::{DUST, HONEY, SKIN, bold, color};
 use meaning::Model;
 use memory::Memory;
 use session::{Session, State};
@@ -594,27 +595,6 @@ fn hand_over(
 /// Two columns when there is room for both, one under the other when there isn't.
 const WIDE: u16 = 110;
 
-/// What the arrows stand on: the menu, the row that begins a new talk, or a talk.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Place {
-    Menu(usize),
-    New,
-    Talk,
-    /// A project of the day.
-    Project(usize),
-}
-
-/// The screens of the menu by their keys; the first one is this screen itself.
-const MENU: [KeyCode; 4] = [
-    KeyCode::Null,
-    KeyCode::Char('/'),
-    KeyCode::Char('c'),
-    KeyCode::Char('s'),
-];
-
-/// The column the words beside the octopus begin at, a button's edge before them.
-const BESIDE: u16 = 17;
-
 /// The version to mention on the screen. Who doesn't want to hear of it has GitHub never asked.
 fn told_version(settings: &Settings) -> Option<String> {
     if settings.is_quiet_about_versions {
@@ -623,24 +603,6 @@ fn told_version(settings: &Settings) -> Option<String> {
     renew::ask_once_a_day();
 
     renew::newer()
-}
-
-struct Shown<'screen> {
-    picked: usize,
-    place: Place,
-    action: usize,
-    actions: &'screen [(String, KeyCode)],
-    beat: usize,
-    note: Option<&'screen str>,
-    /// The chosen talk is looked into.
-    is_peeking: bool,
-    /// What is being written to it.
-    words: Option<&'screen str>,
-    /// Claude Code itself on the right, and whether the keys are his.
-    window: Option<&'screen Window>,
-    is_inside: bool,
-    /// A version newer than this one.
-    newer: Option<&'screen str>,
 }
 
 /// Ending the other window would end what works in it, the agents too.
@@ -727,264 +689,6 @@ fn actions(
     actions
 }
 
-fn draw_window(
-    frame: &mut Frame,
-    area: Rect,
-    window: &Window,
-    day: &Day,
-    is_inside: bool,
-    texts: &Texts,
-) {
-    let session = day.sessions.iter().find(|session| is_of(window, session));
-    let name = session.map_or_else(|| named(texts.new_session).to_owned(), Session::project);
-    let tone = if is_inside {
-        MINT
-    } else {
-        look::project(&name)
-    };
-    let rows = vec![Line::default(); area.height.saturating_sub(2).into()];
-    let card = look::card(&name, tone, &window.account.label, rows, area.width.into());
-    frame.render_widget(Paragraph::new(card), area);
-    let inner = area.inner(Margin::new(1, 1));
-    window.draw(frame, inner, is_inside);
-    if !is_inside {
-        input::quiet_spot(inner, Input::Press(INTO_THE_WINDOW));
-    }
-}
-
-/// The talk under the mouse, or the chosen one when its button says so.
-fn peeked<'day>(day: &'day Day, shown: &Shown) -> Option<&'day Session> {
-    let chosen = (shown.place == Place::Talk).then_some(shown.picked);
-    let at = match input::under_mouse() {
-        Some(Input::Pick(at)) if shown.words.is_none() => Some(at),
-        _ => chosen.filter(|_| shown.is_peeking),
-    };
-
-    day.sessions.get(at?)
-}
-
-fn draw_day(
-    frame: &mut Frame,
-    day: &Day,
-    shown: &Shown,
-    down: &mut usize,
-    limits: &[(Account, Limits)],
-    texts: &'static Texts,
-) {
-    let (picked, beat, note) = (shown.picked, shown.beat, shown.note);
-    let is_on_talk = shown.place == Place::Talk;
-    let on_project = if let Place::Project(at) = shown.place {
-        Some(at)
-    } else {
-        None
-    };
-    let [top, middle, bottom] = screen(frame, emblem::HEIGHT as u16 + 1);
-    let [middle, hint] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(middle);
-    frame.render_widget(
-        Paragraph::new(day.heading(beat, limits, shown.newer, texts, top.width.into())),
-        top,
-    );
-    // Beside the octopus, under what he says
-    let menu = Rect {
-        x: top.x + BESIDE,
-        y: top.y + emblem::HEIGHT as u16 - 1,
-        width: top.width.saturating_sub(BESIDE),
-        height: 1,
-    };
-    draw_menu(frame, menu, shown.place, texts);
-
-    // Inside the window the arrows are not here
-    let actions = if shown.is_inside { &[] } else { shown.actions };
-    let (names, keys): (Vec<String>, Vec<KeyCode>) = actions.iter().cloned().unzip();
-    let sessions = |width: u16| {
-        let (mut lines, whose) = day.sessions(
-            (is_on_talk.then_some(picked), &names, shown.action),
-            beat,
-            texts,
-            width.into(),
-        );
-        let is_new = shown.place == Place::New;
-        let mark = look::mark(is_new);
-        let new = Span::styled(format!("+ {}", named(texts.new_session)), bold(MINT));
-        let new = look::spread(
-            vec![Span::raw(" "), mark, new],
-            Span::raw(""),
-            usize::from(width) - 1,
-            is_new,
-        );
-        lines.insert(0, new);
-        let mut whose = inputs(whose, Input::Pick);
-        whose.insert(0, Some(Input::Key(KeyCode::Char('n'))));
-        (lines, whose)
-    };
-    // Where the buttons came to stand: under each row of them is an empty line, the last one ends the picked talk
-    let place_buttons = |frame: &mut Frame, area: Rect, whose: &[Option<Input>], from: usize| {
-        let end = whose
-            .iter()
-            .rposition(|one| *one == Some(Input::Pick(picked)));
-        let Some(end) = end.filter(|_| is_on_talk) else {
-            return;
-        };
-        let inside = look::inside(area.width.into());
-        let rows = look::button_rows(&names, inside.saturating_sub(day::BEFORE_BUTTONS));
-        for (above, some) in rows.into_iter().rev().enumerate() {
-            let y = (end - 1 - 2 * above)
-                .checked_sub(from)
-                .and_then(|y| u16::try_from(y).ok());
-            if let Some(y) = y.filter(|y| *y < area.height) {
-                input::buttons(
-                    frame,
-                    area.x + 6,
-                    area.y + y,
-                    &names[some.clone()],
-                    &keys[some],
-                );
-            }
-        }
-    };
-    let worked = |width: u16| day.day_card(on_project, texts, width.into());
-    // The talks go with the arrows, the day with the wheel or PgUp and PgDn
-    let follow = |count: usize, height: u16, whose: &[Option<Input>]| {
-        let chosen = on_project
-            .map(Input::PickOther)
-            .or(is_on_talk.then_some(Input::Pick(picked)));
-        let end = chosen
-            .and_then(|chosen| whose.iter().rposition(|one| *one == Some(chosen)))
-            .unwrap_or(0);
-        first_line(count, height.into(), end)
-    };
-    if frame.area().width >= WIDE {
-        // The right one is read and written in, the left one only chosen from
-        let columns = Layout::horizontal([Constraint::Fill(2), Constraint::Fill(3)]).spacing(1);
-        let [left, right] = columns.areas(middle);
-        let (lines, whose) = sessions(left.width);
-        let from = follow(lines.len(), left.height, &whose);
-        scrolled(frame, left, lines, &whose, from);
-        place_buttons(frame, left, &whose, from);
-        let hovered = peeked(day, shown);
-        let chosen = day.sessions.get(picked).filter(|_| is_on_talk);
-        // What the mouse asks for goes first, unless one is inside
-        let window = shown.window.filter(|there| {
-            shown.is_inside
-                || hovered
-                    .or(chosen)
-                    .is_some_and(|session| is_of(there, session))
-        });
-        if let Some(window) = window {
-            draw_window(frame, right, window, day, shown.is_inside, texts);
-        } else if let Some(session) = hovered {
-            let card = peek::card(
-                session,
-                texts,
-                right.width.into(),
-                right.height.into(),
-                shown.words,
-            );
-            frame.render_widget(Paragraph::new(card), right);
-        } else {
-            let (lines, whose) = worked(right.width);
-            let whose = inputs(whose, Input::PickOther);
-            if on_project.is_some() {
-                // The wheel may have taken it out of sight
-                let least = follow(lines.len(), right.height, &whose);
-                let first = whose
-                    .iter()
-                    .position(|one| *one == on_project.map(Input::PickOther))
-                    .unwrap_or(0);
-                *down = (*down).clamp(least, first.saturating_sub(1).max(least));
-            }
-            *down = (*down).min(lines.len().saturating_sub(right.height.into()));
-            scrolled(frame, right, lines, &whose, *down);
-            input::text(right);
-        }
-    } else {
-        let (lines, whose) = sessions(middle.width);
-        let (below, projects) = worked(middle.width);
-        let lines = [lines, below].concat();
-        let whose = [whose, inputs(projects, Input::PickOther)].concat();
-        let from = follow(lines.len(), middle.height, &whose);
-        *down = (*down).min(
-            lines
-                .len()
-                .saturating_sub(usize::from(middle.height) + from),
-        );
-        scrolled(frame, middle, lines, &whose, from + *down);
-        place_buttons(frame, middle, &whose, from + *down);
-        if let Some(session) = peeked(day, shown) {
-            // Over the half where the talk itself doesn't stand
-            let [upper, lower] =
-                Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(middle);
-            let row = input::mouse().map_or(middle.y, |mouse| mouse.y);
-            let half = if row < lower.y { lower } else { upper };
-            let card = peek::card(
-                session,
-                texts,
-                half.width.into(),
-                half.height.into(),
-                shown.words,
-            );
-            frame.render_widget(Clear, half);
-            frame.render_widget(Paragraph::new(card), half);
-        }
-    }
-
-    // One line, always here, says in plain words what the thing under the mouse does, or else the chosen one
-    let session = day.sessions.get(picked);
-    let meant = match input::under_mouse() {
-        Some(Input::Key(key) | Input::Press(key)) => explained(key, session, texts),
-        Some(Input::Pick(at)) if !(is_on_talk && at == picked) => Some(texts.say_pick),
-        Some(Input::Pick(_)) => None,
-        Some(Input::PickOther(_)) => Some(texts.say_project),
-        Some(Input::Paste) | None => None,
-    };
-    let meant = meant.or_else(|| match shown.place {
-        Place::Menu(at) => explained(MENU[at], None, texts),
-        Place::Project(_) => Some(texts.say_project),
-        Place::New => explained(KeyCode::Char('n'), None, texts),
-        Place::Talk => {
-            let key = shown
-                .actions
-                .get(shown.action)
-                .map_or(KeyCode::Enter, |(_, key)| *key);
-            explained(key, session, texts)
-        }
-    });
-    let said = if shown.is_inside {
-        Some(texts.inside_keys)
-    } else {
-        note.or(meant)
-    };
-    let tone = if note.is_some() {
-        bold(HONEY)
-    } else {
-        color(CREAM)
-    };
-    frame.render_widget(
-        Line::styled(format!("  {}", said.unwrap_or_default()), tone),
-        hint,
-    );
-    if shown.is_inside {
-        input::keys(
-            frame,
-            bottom,
-            &[&format!("Ctrl+Z {}", texts.back.trim_start_matches("Esc "))],
-        );
-        return;
-    }
-    let keys = [
-        format!("↑↓ {}", texts.choose),
-        format!("←→ {}", texts.act),
-        format!("Enter {}", texts.press),
-        format!("Esc {}", named(texts.quit).to_lowercase()),
-    ];
-    input::keys(frame, bottom, &keys.each_ref().map(String::as_str));
-}
-
-fn inputs(whose: Vec<Option<usize>>, input: impl Fn(usize) -> Input) -> Vec<Option<Input>> {
-    whose.into_iter().map(|at| at.map(&input)).collect()
-}
-
 /// More lines than rows: only those from `from` are shown, and how many are out of sight is said.
 fn scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line>, whose: &[Option<Input>], from: usize) {
     let height = usize::from(area.height);
@@ -1041,66 +745,6 @@ fn first_line(count: usize, height: usize, end: usize) -> usize {
     (end + 2)
         .saturating_sub(height)
         .min(count.saturating_sub(height))
-}
-
-/// `Talks   Search   Cost   Settings`, this screen being the first.
-fn draw_menu(frame: &mut Frame, row: Rect, place: Place, texts: &Texts) {
-    let names = [
-        texts.talks.to_owned(),
-        texts.search.to_owned(),
-        named(texts.cost),
-        named(texts.settings),
-    ];
-    let chosen = if let Place::Menu(at) = place {
-        Some(at)
-    } else {
-        None
-    };
-    let mut spans = look::buttons(&names, chosen);
-    if chosen.is_none() {
-        // Where one is stands out without looking pressed
-        spans[0] = Span::styled(format!(" {} ", names[0]), bold(SKIN));
-    }
-    frame.render_widget(Line::from(spans), row);
-    input::buttons(frame, row.x, row.y, &names, &MENU);
-}
-
-fn explained(
-    key: KeyCode,
-    session: Option<&Session>,
-    texts: &'static Texts,
-) -> Option<&'static str> {
-    Some(match key {
-        KeyCode::Null => texts.say_talks,
-        KeyCode::Char('n') => texts.say_new,
-        KeyCode::Char('/') => texts.say_search,
-        KeyCode::Char('c') => texts.say_cost,
-        KeyCode::Char('s') => texts.say_settings,
-        KeyCode::Char('w') => texts.say_apart,
-        KeyCode::Char('v') => texts.say_look_in,
-        KeyCode::Char('y') => texts.say_copy,
-        KeyCode::Char('e') => texts.say_name_talk,
-        KeyCode::F(ANSWER..) => texts.say_answer,
-        KeyCode::Char('m') => texts.say_write,
-        KeyCode::Char('t') => texts.say_take_over,
-        INTO_THE_WINDOW => texts.say_window,
-        KeyCode::Char('a') => texts.say_another,
-        KeyCode::Char('r') => texts.say_raise,
-        KeyCode::Char('x') if session.is_some_and(|session| session.is_cut) => texts.say_drop,
-        KeyCode::Char('x') => texts.say_stop,
-        KeyCode::Enter => what_enter_does(session?, texts),
-        _ => return None,
-    })
-}
-
-fn what_enter_does(session: &Session, texts: &'static Texts) -> &'static str {
-    if session.state == State::Closed {
-        texts.enter_closed
-    } else if session.is_background {
-        texts.enter_live
-    } else {
-        texts.already_open
-    }
 }
 
 /// The heading, what fills the screen, and the keys at its foot, with a margin around.
