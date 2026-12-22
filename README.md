@@ -20,7 +20,13 @@ The projects in the pictures are made up.
 
 ## Install
 
-Okto runs on Linux and needs Claude Code. With [Rust](https://rustup.rs) installed:
+```sh
+curl -fsSL https://raw.githubusercontent.com/axvilab/okto/main/install.sh | sh
+```
+
+It takes the build for your computer from the [releases](https://github.com/axvilab/okto/releases), compares its checksum and puts one file, `okto`, into `~/.local/bin`. `okto update` brings a newer version later; the talks go on meanwhile.
+
+Okto needs [Claude Code](https://claude.com/claude-code) and Linux on x86-64 or ARM, as new as Ubuntu 24.04 or Debian 13. With Rust installed you can build it yourself:
 
 ```sh
 cargo install --git https://github.com/axvilab/okto
@@ -33,6 +39,7 @@ okto                    # the day: what waits, what works, what is done
 okto new                # Claude Code in this folder, on the account you pick
 okto recall swiss       # what was said about it, in every talk there was
 okto claude             # Claude Code on the account the folder belongs to
+okto update             # take the newest version
 okto help
 ```
 

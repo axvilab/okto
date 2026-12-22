@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, kind: x86_64 }
+          - { os: ubuntu-24.04-arm, kind: aarch64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      KIND: ${{ matrix.kind }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: The tag and the program name the same version
+        run: test "$(target/release/okto --version)" = "okto ${GITHUB_REF_NAME#v}"
+      - run: |
+          archive=okto-${GITHUB_REF_NAME#v}-linux-$KIND.tar.gz
+          mkdir dist
+          tar -czf "dist/$archive" -C target/release okto -C "$GITHUB_WORKSPACE" LICENSE README.md
+          cd dist && sha256sum "$archive" > "$archive.sha256"
+      - name: It starts on a bare system
+        run: |
+          for system in ubuntu:24.04 ubuntu:26.04 debian:13; do
+            echo "$system: $(docker run --rm -v "$PWD/target/release/okto:/okto:ro" "$system" /okto --version)"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: okto-${{ matrix.kind }}
+          path: dist
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=$(awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## "v {f=1; next} /^## / {f=0} f' CHANGELOG.md)
+          gh release create "$GITHUB_REF_NAME" --title "Okto ${GITHUB_REF_NAME#v}" --notes "$notes" dist/*

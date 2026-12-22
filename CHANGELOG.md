@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0 - 2026-12-22
+
+The first release, for Linux on x86-64 and ARM.
+
+- The day on one screen: talks that wait for an answer, talks at work with their agents, and the hours spent on each project.
+- Claude Code itself in the right half of the screen, and permissions answered from the list.
+- A memory of every talk, kept after Claude Code deletes the transcript, with search.
+- Several accounts, each with its folders, and their limits side by side.
+- Tokens and costs at API prices by day, project, model and account.
+- Twelve languages, the mouse, and a hint for every button.
+- `okto update` takes the newest version when you ask for it.

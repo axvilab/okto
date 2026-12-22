@@ -19,3 +19,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tokenizers = { version = "1.0.0", features = ["regex"] }
 unicode-width = "0.2"
 vt100 = "0.18"
+
+[profile.release]
+strip = true

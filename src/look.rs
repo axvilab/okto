@@ -107,7 +107,7 @@ pub fn inside(width: usize) -> usize {
 /// `left` at the start, `right` at the very end; the last span of `left` gives way when they don't fit.
 pub fn spread(
     mut left: Vec<Span<'static>>,
-    right: Span<'static>,
+    mut right: Span<'static>,
     width: usize,
     is_picked: bool,
 ) -> Line<'static> {
@@ -117,6 +117,8 @@ pub fn spread(
         last.content = fit(&last.content, room.saturating_sub(before)).into();
     }
     let used: usize = left.iter().map(Span::width).sum();
+    // On a narrow screen even that is not enough
+    right.content = fit(&right.content, width.saturating_sub(used)).into();
     let gap = width.saturating_sub(used + right.width());
     left.extend([Span::raw(" ".repeat(gap)), right]);
 
