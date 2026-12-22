@@ -1,0 +1,21 @@
+[package]
+name = "okto"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A terminal home for your Claude Code talks: what waits for you, what works, and everything that was said"
+license = "MIT"
+repository = "https://github.com/axvilab/okto"
+
+[dependencies]
+jiff = { version = "0.2", features = ["serde"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-rustls"] }
+portable-pty = "0.9"
+ratatui = "0.30"
+regex-lite = "0.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokenizers = { version = "1.0.0", features = ["regex"] }
+unicode-width = "0.2"
+vt100 = "0.18"
