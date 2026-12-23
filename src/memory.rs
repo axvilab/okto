@@ -1,6 +1,6 @@
 //! What Okto remembers: every word said in the sessions, of all accounts in one SQLite file that never leaves this machine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fs::{self, File, Permissions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -52,6 +52,28 @@ impl Found {
     pub fn marked(&self, line: &str) -> Vec<Piece> {
         marked(line, &self.stems)
     }
+
+    fn answers(&self, question: &Self) -> bool {
+        question.asked.is_none()
+            && self.session == question.session
+            && self.asked.as_ref() == Some(&question.text)
+    }
+}
+
+/// Where both a question and its answer were found, the answer is enough: it stands with its question, in the better
+/// of the two places.
+fn without_answered(found: Vec<Found>) -> Vec<Found> {
+    let mut rest = VecDeque::from(found);
+    let mut kept: Vec<Found> = Vec::new();
+    while let Some(one) = rest.pop_front() {
+        if kept.iter().any(|known| known.answers(&one)) {
+            continue;
+        }
+        let answer = rest.iter().position(|other| other.answers(&one));
+        kept.push(answer.and_then(|at| rest.remove(at)).unwrap_or(one));
+    }
+
+    kept
 }
 
 /// Raised when what is kept changes: the memory is then learned anew from the transcripts.
@@ -178,12 +200,17 @@ impl Memory {
         let stems = stems(words);
         if !stems.is_empty() {
             let query: Vec<String> = stems.iter().map(|stem| format!("\"{stem}\"*")).collect();
-            return self.found(
+            // Twice as many, for a question and its answer become one
+            let found = self.found(
                 "FROM words JOIN messages ON messages.id = words.rowid
                  WHERE words MATCH ?1 ORDER BY bm25(words), at DESC LIMIT ?2",
-                params![query.join(" "), limit],
+                params![query.join(" "), limit.saturating_mul(2)],
                 &stems,
-            );
+            )?;
+            return Ok(without_answered(found)
+                .into_iter()
+                .take(limit as usize)
+                .collect());
         }
         if !words.trim().is_empty() {
             return Ok(Vec::new());
@@ -255,9 +282,10 @@ impl Memory {
         }
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-        Ok(ranked
+        let found = ranked.into_iter().map(|(_, found)| found).collect();
+
+        Ok(without_answered(found)
             .into_iter()
-            .map(|(_, found)| found)
             .take(limit as usize)
             .collect())
     }
@@ -851,6 +879,16 @@ mod tests {
         assert_eq!(memory.recall("Reddit", 5).unwrap().len(), 2);
         let answer = memory.recall("чому не вести", 5).unwrap();
         assert_eq!(answer[0].asked.as_deref(), Some("чому без реддіта?"));
+        writeln!(
+            file,
+            "{}",
+            line("assistant", "The map is on the page").trim()
+        )
+        .unwrap();
+        memory.learn(&accounts).unwrap();
+        let both = memory.recall("map", 5).unwrap();
+        assert_eq!(both.len(), 1, "a question and its answer are one");
+        assert_eq!(both[0].asked.as_deref(), Some("and a map too"));
         assert!(memory.recall("*", 5).unwrap().is_empty());
         assert!(
             memory.recall("", 5).unwrap().is_empty(),

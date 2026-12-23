@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "okto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiff",
  "ort",
@@ -1394,6 +1394,7 @@ dependencies = [
  "ratatui",
  "regex-lite",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tokenizers",
