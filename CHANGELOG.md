@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 - 2026-12-23
+
+- macOS on Apple silicon. Experimental: it is built and tested on GitHub's Macs, and nobody has lived with it yet. If something is off, please [open an issue](https://github.com/axvilab/okto/issues).
+- The search shows a question and its answer as one row when both have the word.
+
 ## 0.1.0 - 2026-12-22
 
 The first release, for Linux on x86-64 and ARM.
