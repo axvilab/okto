@@ -15,8 +15,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: ubuntu-24.04, kind: x86_64 }
-          - { os: ubuntu-24.04-arm, kind: aarch64 }
+          - { os: ubuntu-24.04, kind: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, kind: linux-aarch64 }
+          - { os: macos-latest, kind: macos-aarch64 }
     runs-on: ${{ matrix.os }}
     env:
       KIND: ${{ matrix.kind }}
@@ -28,15 +29,22 @@ jobs:
       - name: The tag and the program name the same version
         run: test "$(target/release/okto --version)" = "okto ${GITHUB_REF_NAME#v}"
       - run: |
-          archive=okto-${GITHUB_REF_NAME#v}-linux-$KIND.tar.gz
+          archive=okto-${GITHUB_REF_NAME#v}-$KIND.tar.gz
           mkdir dist
           tar -czf "dist/$archive" -C target/release okto -C "$GITHUB_WORKSPACE" LICENSE README.md
-          cd dist && sha256sum "$archive" > "$archive.sha256"
+          cd dist && shasum -a 256 "$archive" > "$archive.sha256"
       - name: It starts on a bare system
+        if: runner.os == 'Linux'
         run: |
           for system in ubuntu:24.04 ubuntu:26.04 debian:13; do
             echo "$system: $(docker run --rm -v "$PWD/target/release/okto:/okto:ro" "$system" /okto --version)"
           done
+      - name: The installer takes it
+        run: |
+          mkdir -p "$RUNNER_TEMP/releases/download"
+          cp -r dist "$RUNNER_TEMP/releases/download/$GITHUB_REF_NAME"
+          OKTO_RELEASES=file://$RUNNER_TEMP/releases OKTO_DIR=$RUNNER_TEMP/bin sh install.sh "${GITHUB_REF_NAME#v}"
+          "$RUNNER_TEMP/bin/okto" --version
       - uses: actions/upload-artifact@v4
         with:
           name: okto-${{ matrix.kind }}

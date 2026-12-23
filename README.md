@@ -30,7 +30,12 @@ curl -fsSL https://raw.githubusercontent.com/axvilab/okto/main/install.sh | sh
 
 It takes the build for your computer from the [releases](https://github.com/axvilab/okto/releases), compares its checksum and puts one file, `okto`, into `~/.local/bin`. `okto update` brings a newer version later; the talks go on meanwhile.
 
-Okto needs [Claude Code](https://claude.com/claude-code) and Linux on x86-64 or ARM, as new as Ubuntu 24.04 or Debian 13. With Rust installed you can build it yourself:
+Okto needs [Claude Code](https://claude.com/claude-code) and one of these:
+
+- Linux on x86-64 or ARM, as new as Ubuntu 24.04 or Debian 13;
+- macOS on Apple silicon. This one is experimental: it is built and tested on GitHub's Macs only, so an [issue](https://github.com/axvilab/okto/issues) from a real one helps a lot.
+
+With Rust installed you can build it yourself:
 
 ```sh
 cargo install --git https://github.com/axvilab/okto

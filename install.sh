@@ -21,6 +21,7 @@ install() {
         aarch64 | arm64) kind=aarch64 ;;
         *) fail "There is no build for $(uname -m)." ;;
     esac
+    [ "$system-$kind" != macos-x86_64 ] || fail "There is no build for a Mac with an Intel processor."
     for need in curl tar "${sum%% *}"; do
         command -v "$need" > /dev/null || fail "$need is needed to install Okto."
     done
