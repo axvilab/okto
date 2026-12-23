@@ -1,6 +1,6 @@
 [package]
 name = "okto"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 publish = false
 description = "A terminal home for your Claude Code talks: what waits for you, what works, and everything that was said"

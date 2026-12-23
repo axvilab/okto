@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 - 2026-12-23
+
+- The first screen comes about five times faster: 53 ms instead of 260 on a laptop with 29 talks in the last week.
+
 ## 0.1.1 - 2026-12-23
 
 - macOS on Apple silicon. Experimental: it is built and tested on GitHub's Macs, and nobody has lived with it yet. If something is off, please [open an issue](https://github.com/axvilab/okto/issues).
