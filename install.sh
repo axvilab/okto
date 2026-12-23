@@ -10,13 +10,18 @@ install() {
     folder=${OKTO_DIR:-$HOME/.local/bin}
     releases=${OKTO_RELEASES:-https://github.com/axvilab/okto/releases}
 
-    [ "$(uname -s)" = Linux ] || fail "Okto is built for Linux only."
+    case $(uname -s) in
+        Linux) system=linux sum=sha256sum ;;
+        # A Mac has the same under another name
+        Darwin) system=macos sum="shasum -a 256" ;;
+        *) fail "Okto is built for Linux and macOS." ;;
+    esac
     case $(uname -m) in
         x86_64 | amd64) kind=x86_64 ;;
         aarch64 | arm64) kind=aarch64 ;;
         *) fail "There is no build for $(uname -m)." ;;
     esac
-    for need in curl tar sha256sum; do
+    for need in curl tar "${sum%% *}"; do
         command -v "$need" > /dev/null || fail "$need is needed to install Okto."
     done
 
@@ -28,13 +33,13 @@ install() {
         '' | *[!0-9.]*) fail "The newest version is not known. Try again later." ;;
     esac
 
-    archive=okto-$version-linux-$kind.tar.gz
+    archive=okto-$version-$system-$kind.tar.gz
     place=$(mktemp -d)
     trap 'rm -rf "$place"' EXIT
-    echo "Okto $version for Linux $kind"
+    echo "Okto $version for $system $kind"
     curl -fsSL -o "$place/$archive" "$releases/download/v$version/$archive"
     curl -fsSL -o "$place/$archive.sha256" "$releases/download/v$version/$archive.sha256"
-    (cd "$place" && sha256sum --check --status "$archive.sha256") || fail "The download is broken: its checksum is another one. Nothing was installed."
+    (cd "$place" && $sum --check --status "$archive.sha256") || fail "The download is broken: its checksum is another one. Nothing was installed."
     tar -xzf "$place/$archive" -C "$place" okto
     "$place/okto" --version > /dev/null || fail "This build doesn't start here. Nothing was installed."
 
