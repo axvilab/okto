@@ -196,18 +196,18 @@ fn forget_the_old() {
 
 /// Whether all of them were read: on battery it stops half way.
 fn read(memory: &Memory, folder: &Path) -> Result<bool> {
-    let talks = memory.unread_talks()?;
-    if talks.is_empty() {
+    let exchanges = memory.unread_exchanges()?;
+    if exchanges.is_empty() {
         return Ok(true);
     }
     let mut model = Model::load(folder)?;
-    for talk in talks {
+    for exchange in exchanges {
         if system::is_on_battery() {
             return Ok(false);
         }
         let start = Instant::now();
-        let numbers = model.talk(&talk.asked, &talk.said)?;
-        memory.keep_meaning(&talk, &numbers)?;
+        let numbers = model.talk(&exchange.asked, &exchange.said)?;
+        memory.keep_meaning(&exchange, &numbers)?;
         // Rests longer than it works, so that a laptop stays cool
         thread::sleep(start.elapsed() * 3 / 2);
     }

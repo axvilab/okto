@@ -26,6 +26,7 @@ mod renew;
 mod session;
 mod settings;
 mod sharing;
+mod shim;
 mod spending;
 mod start;
 mod status;
@@ -100,7 +101,7 @@ fn run_okto() -> Result<(), Box<dyn Error>> {
         .is_some_and(|name| Path::new(&name).ends_with("claude"))
         || typed.next().is_some_and(|first| first == "claude")
     {
-        return Err(claude::become_claude(typed.collect()).into());
+        return Err(shim::become_claude(typed.collect()).into());
     }
 
     let mut arguments = std::env::args().skip(1);

@@ -21,7 +21,8 @@ use crate::look::{self, ALARM, CREAM, DUST, HONEY, MINT, SKIN, WATER, bold, colo
 use crate::memory::Memory;
 use crate::settings::Settings;
 use crate::sharing::{self, THINGS, Thing};
-use crate::start::{self, Rule};
+use crate::start;
+use crate::whose::Rule;
 use crate::{BEAT, first_line, hand_over, keeping, screen, scrolled};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

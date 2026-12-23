@@ -1,11 +1,12 @@
-//! A folder no rule speaks of: whose is it? Asked once, then kept among the rules.
+//! Whose a folder is: the rules, and the question about a folder no rule speaks of. Asked once, it is kept among them.
 
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::text::{Line, Span};
+use serde::{Deserialize, Serialize};
 
 use crate::account::Account;
 use crate::input::{self, Input};
@@ -13,8 +14,24 @@ use crate::language::Texts;
 use crate::limits;
 use crate::look::{self, CREAM, HONEY, MINT, SKIN, bold, color};
 use crate::settings::Settings;
-use crate::start::{self, Rule};
+use crate::start;
 use crate::{WAIT, screen, scrolled};
+
+/// Sessions under `path` belong to `account`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub path: PathBuf,
+    pub account: String,
+}
+
+/// The closest rule above the folder.
+pub fn by_rule<'rules>(rules: &'rules [Rule], folder: &Path) -> Option<&'rules str> {
+    rules
+        .iter()
+        .filter(|rule| folder.starts_with(&rule.path))
+        .max_by_key(|rule| rule.path.components().count())
+        .map(|rule| rule.account.as_str())
+}
 
 /// None when the user went back.
 pub fn ask<'accounts>(
@@ -47,7 +64,7 @@ pub fn keep(
     settings: &mut Settings,
 ) -> Result<(), Box<dyn Error>> {
     let rules = settings.rules.get_or_insert_default();
-    if start::by_rule(rules, folder).is_none() {
+    if by_rule(rules, folder).is_none() {
         rules.push(Rule {
             path: folder.to_owned(),
             account: account.name.clone(),
@@ -126,5 +143,38 @@ pub fn choose(
             Some(Input::Key(KeyCode::Down)) => picked = (picked + 1).min(accounts.len() - 1),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{Rule, by_rule};
+
+    fn rules() -> Vec<Rule> {
+        [("/work", "main"), ("/work/office", "work")]
+            .map(|(path, account)| Rule {
+                path: PathBuf::from(path),
+                account: account.to_owned(),
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn the_closest_rule_decides() {
+        let rules = rules();
+
+        assert_eq!(by_rule(&rules, Path::new("/work/shop")), Some("main"));
+        assert_eq!(
+            by_rule(&rules, Path::new("/work/office/portal")),
+            Some("work")
+        );
+        assert_eq!(
+            by_rule(&rules, Path::new("/work/officers")),
+            Some("main"),
+            "a folder, not letters"
+        );
+        assert_eq!(by_rule(&rules, Path::new("/home")), None);
     }
 }

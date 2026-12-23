@@ -317,7 +317,7 @@ impl Memory {
     }
 
     /// Talks whose meaning isn't kept yet, the latest first. The one still going on waits for the next question.
-    pub fn unread_talks(&self) -> Result<Vec<Talk>> {
+    pub fn unread_exchanges(&self) -> Result<Vec<Exchange>> {
         let mut statement = self.connection.prepare(
             "SELECT session, at, is_mine, text FROM messages
              WHERE session IN (
@@ -326,14 +326,14 @@ impl Memory {
              ) ORDER BY session, id",
         )?;
         let messages = statement.query_map([], Message::from_row)?;
-        let talks = talks(messages.collect::<std::result::Result<_, _>>()?);
+        let exchanges = exchanges(messages.collect::<std::result::Result<_, _>>()?);
         let mut is_kept = self
             .connection
             .prepare("SELECT 1 FROM meanings WHERE session = ?1 AND at = ?2")?;
         let mut unread = Vec::new();
-        for talk in talks {
-            if !is_kept.exists(params![talk.session, talk.at])? {
-                unread.push(talk);
+        for exchange in exchanges {
+            if !is_kept.exists(params![exchange.session, exchange.at])? {
+                unread.push(exchange);
             }
         }
         unread.sort_by(|a, b| b.at.cmp(&a.at));
@@ -366,20 +366,20 @@ impl Memory {
         }
 
         let time = |at: &str| at.parse().unwrap_or(Timestamp::UNIX_EPOCH);
-        let mut found: Vec<(Timestamp, Found)> = talks(messages)
+        let mut found: Vec<(Timestamp, Found)> = exchanges(messages)
             .into_iter()
-            .map(|talk| {
-                let (project, account) = places.get(&talk.session).cloned().unwrap_or_default();
+            .map(|exchange| {
+                let (project, account) = places.get(&exchange.session).cloned().unwrap_or_default();
                 let found = Found {
                     account,
-                    at: time(&talk.at),
+                    at: time(&exchange.at),
                     project,
-                    session: talk.session,
-                    asked: Some(talk.asked),
-                    text: talk.said,
+                    session: exchange.session,
+                    asked: Some(exchange.asked),
+                    text: exchange.said,
                     stems: Vec::new(),
                 };
-                (time(&talk.asked_at), found)
+                (time(&exchange.asked_at), found)
             })
             .collect();
         found.sort_by_key(|(_, found)| std::cmp::Reverse(found.at));
@@ -446,14 +446,14 @@ impl Memory {
         Ok((!record.is_empty()).then_some((project, record)))
     }
 
-    pub fn keep_meaning(&self, talk: &Talk, numbers: &[f32]) -> Result<()> {
+    pub fn keep_meaning(&self, exchange: &Exchange, numbers: &[f32]) -> Result<()> {
         let numbers: Vec<u8> = numbers
             .iter()
             .flat_map(|number| number.to_le_bytes())
             .collect();
         self.connection.execute(
             "INSERT OR REPLACE INTO meanings (session, at, numbers) VALUES (?1, ?2, ?3)",
-            params![talk.session, talk.at, numbers],
+            params![exchange.session, exchange.at, numbers],
         )?;
 
         Ok(())
@@ -461,7 +461,7 @@ impl Memory {
 }
 
 /// A question with what was answered in the end.
-pub struct Talk {
+pub struct Exchange {
     session: String,
     asked_at: String,
     /// When the answer was given.
@@ -500,11 +500,11 @@ impl Message {
 }
 
 /// The messages of a session stand together, in their order.
-fn talks(messages: Vec<Message>) -> Vec<Talk> {
+fn exchanges(messages: Vec<Message>) -> Vec<Exchange> {
     /// The answer is among the last words; before them Claude only tells what it is doing.
     const LAST: usize = 3;
 
-    let mut talks = Vec::new();
+    let mut exchanges = Vec::new();
     let mut asked = String::new();
     let mut asked_at = String::new();
     let mut said: Vec<Message> = Vec::new();
@@ -529,7 +529,7 @@ fn talks(messages: Vec<Message>) -> Vec<Talk> {
             .max_by_key(|message| message.text.len())
         {
             if !asked.is_empty() {
-                talks.push(Talk {
+                exchanges.push(Exchange {
                     session: answer.session,
                     asked_at: asked_at.clone(),
                     at: answer.at,
@@ -547,7 +547,7 @@ fn talks(messages: Vec<Message>) -> Vec<Talk> {
         asked.push_str(&message.text);
     }
 
-    talks
+    exchanges
 }
 
 /// How far a transcript was read.
@@ -943,18 +943,18 @@ mod tests {
         say("3", true, "and the shop");
         say("4", false, "The shop sells tea and coffee.");
         assert_eq!(
-            memory.unread_talks().unwrap().len(),
+            memory.unread_exchanges().unwrap().len(),
             1,
             "the last one may go on"
         );
         say("5", true, "thanks");
 
-        let talks = memory.unread_talks().unwrap();
-        assert_eq!(talks[1].asked, "where is the server");
-        assert_eq!(talks[1].said, "It is rented at the hosting in France.");
-        memory.keep_meaning(&talks[0], &[0.0, 1.0]).unwrap();
-        memory.keep_meaning(&talks[1], &[1.0, 0.0]).unwrap();
-        assert!(memory.unread_talks().unwrap().is_empty());
+        let exchanges = memory.unread_exchanges().unwrap();
+        assert_eq!(exchanges[1].asked, "where is the server");
+        assert_eq!(exchanges[1].said, "It is rented at the hosting in France.");
+        memory.keep_meaning(&exchanges[0], &[0.0, 1.0]).unwrap();
+        memory.keep_meaning(&exchanges[1], &[1.0, 0.0]).unwrap();
+        assert!(memory.unread_exchanges().unwrap().is_empty());
 
         let first = |words, numbers: &[f32]| {
             memory

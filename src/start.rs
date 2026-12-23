@@ -11,21 +11,14 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
-use serde::{Deserialize, Serialize};
 
 use crate::account::Account;
 use crate::input::{self, Input};
 use crate::language::Texts;
 use crate::limits::{self, Limits};
 use crate::look::{self, CREAM, DUST, HONEY, MINT, SKIN, bold, color};
+use crate::whose::{Rule, by_rule};
 use crate::{WAIT, browse, screen, session, time};
-
-/// Sessions under `path` belong to `account`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rule {
-    pub path: PathBuf,
-    pub account: String,
-}
 
 #[derive(Clone)]
 struct Folder {
@@ -184,15 +177,6 @@ fn used(accounts: &[Account], rules: &[Rule]) -> Result<Vec<Folder>, Box<dyn Err
     folders.sort_by_key(|folder| std::cmp::Reverse(folder.used));
 
     Ok(folders)
-}
-
-/// The closest rule above the folder.
-pub fn by_rule<'rules>(rules: &'rules [Rule], folder: &Path) -> Option<&'rules str> {
-    rules
-        .iter()
-        .filter(|rule| folder.starts_with(&rule.path))
-        .max_by_key(|rule| rule.path.components().count())
-        .map(|rule| rule.account.as_str())
 }
 
 /// Folders with every word in their path. A path typed whole (`~/new`, `/work/new`) is offered too.
@@ -373,9 +357,10 @@ fn in_list(
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
-    use super::{Folder, Rule, by_rule, matching};
+    use super::{Folder, matching};
+    use crate::whose::Rule;
 
     fn rules() -> Vec<Rule> {
         [("/work", "main"), ("/work/office", "work")]
@@ -384,23 +369,6 @@ mod tests {
                 account: account.to_owned(),
             })
             .to_vec()
-    }
-
-    #[test]
-    fn the_closest_rule_decides() {
-        let rules = rules();
-
-        assert_eq!(by_rule(&rules, Path::new("/work/shop")), Some("main"));
-        assert_eq!(
-            by_rule(&rules, Path::new("/work/office/portal")),
-            Some("work")
-        );
-        assert_eq!(
-            by_rule(&rules, Path::new("/work/officers")),
-            Some("main"),
-            "a folder, not letters"
-        );
-        assert_eq!(by_rule(&rules, Path::new("/home")), None);
     }
 
     #[test]
