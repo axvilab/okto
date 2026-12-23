@@ -1,7 +1,8 @@
 //! The day screen: what waits for the user, what works, what is done, and what there was before.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use ratatui::text::{Line, Span};
@@ -32,6 +33,8 @@ pub struct Day {
     hours: [u64; 24],
     /// What was done last in a project, by its name.
     last: HashMap<String, String>,
+    /// Where something was done in the last day and night.
+    folders: BTreeSet<PathBuf>,
     /// More than one, so each session says whose it is.
     has_accounts: bool,
 }
@@ -91,8 +94,6 @@ impl Day {
                     .or_insert_with(|| title.clone());
             }
         }
-        // A change that was kept says more than what the talk is called
-        last.extend(known.changes.last(folders).clone());
 
         // A day without this is still a day
         let cut = Alive::note(&alive::path(), &sessions).unwrap_or_default();
@@ -110,6 +111,7 @@ impl Day {
             worked: Vec::new(),
             hours: [0; 24],
             last,
+            folders,
             has_accounts: accounts.len() > 1,
         })
     }
@@ -117,6 +119,9 @@ impl Day {
     /// With the time spent on each project today.
     pub fn read_whole(accounts: &[Account], known: &mut Known) -> Result<Self, Box<dyn Error>> {
         let mut day = Self::read(accounts, known)?;
+        // A change that was kept says more than what the talk is called
+        day.last
+            .extend(known.changes.last(day.folders.clone()).clone());
         let mut spending = Spending::open(&files::data("spending.db"))?;
         spending.learn(accounts)?;
         let now = jiff::Zoned::now();

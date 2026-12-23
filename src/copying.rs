@@ -1,21 +1,23 @@
 //! A whole talk to read and to copy from: as it was written, however many screens it takes.
 
 use std::error::Error;
+use std::io;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
-use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    Event as Happened, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
+    Event as Happened, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use ratatui::{DefaultTerminal, Frame};
 
+use crate::input::{self, Input};
 use crate::language::Texts;
 use crate::look::{self, CREAM, DUST, HONEY, MINT, SKIN, WATER, bold, color};
 use crate::session::{self, Event, Session};
-use crate::{clipboard, input, screen};
+use crate::{clipboard, screen};
 
 /// Held at the edge, the mouse moves the text this often.
 const PULL: Duration = Duration::from_millis(40);
@@ -46,176 +48,266 @@ pub fn show(
     texts: &Texts,
 ) -> Result<(), Box<dyn Error>> {
     let parts = parts(&session::told(&session.account, &session.id)?);
-    let Some(last) = parts.len().checked_sub(1) else {
+    if parts.is_empty() {
         return Ok(());
-    };
-    let (mut cursor, mut anchor) = (last, last);
-    let mut top = usize::MAX;
-    let mut held: Option<(u16, u16)> = None;
-    let mut note: Option<String> = None;
-    let mut area = Rect::ZERO;
-    let mut width = 0;
-    let mut rows: Vec<(Line<'static>, Owner)> = Vec::new();
+    }
+    let mut reader = Reader::new(session.project(), parts, texts);
 
     loop {
-        let size = terminal.size()?;
-        if width != size.width {
-            width = size.width;
-            rows = lay_out(&parts, usize::from(width.saturating_sub(BESIDE)), texts);
-        }
-        let chosen = cursor.min(anchor)..=cursor.max(anchor);
-        terminal.draw(|frame| {
-            let [head, middle, bottom] = screen(frame, 2);
-            area = middle;
-            top = top.min(rows.len().saturating_sub(middle.height.into()));
-            let title = vec![
-                Span::styled(format!("  {}   ", session.project()), bold(SKIN)),
-                match &note {
-                    Some(note) => Span::styled(note.clone(), bold(MINT)),
-                    None => Span::styled(texts.copy_hint, color(CREAM)),
-                },
-            ];
-            frame.render_widget(Line::from(title), head);
-            let inside = usize::from(middle.width.saturating_sub(4));
-            let shown = rows
-                .iter()
-                .skip(top)
-                .take(middle.height.into())
-                .map(|(line, owner)| {
-                    let is_chosen = matches!(owner, Owner::Part(at) if chosen.contains(at));
-                    let mut spans = vec![Span::styled(
-                        if is_chosen { "  ▌ " } else { "    " },
-                        color(SKIN),
-                    )];
-                    spans.extend(line.spans.iter().cloned());
-                    look::spread(spans, Span::raw(""), inside, is_chosen)
-                });
-            frame.render_widget(Paragraph::new(shown.collect::<Vec<_>>()), middle);
-            let keys = [
-                format!("↑↓ {}", texts.choose),
-                format!("Shift+↑↓ {}", texts.more),
-                format!("Enter {}", texts.copy.to_lowercase()),
-                format!("A {}", texts.whole_message),
-                texts.back.to_owned(),
-            ];
-            input::keys(frame, bottom, &keys.each_ref().map(String::as_str));
-        })?;
+        reader.fit_to(terminal.size()?.width);
+        terminal.draw(|frame| reader.draw(frame))?;
 
-        let height = usize::from(area.height);
-        let row_at = |row: u16, top: usize| {
-            top + usize::from(row.clamp(area.y, area.bottom().saturating_sub(1)) - area.y)
+        let wait = if reader.held.is_some() {
+            PULL
+        } else {
+            crate::WAIT
         };
-        let happened = input::event(if held.is_some() { PULL } else { crate::WAIT })?;
-        // Pulled over the edge, the text goes on as long as the button is held
-        if happened.is_none()
-            && let Some((_, row)) = held
-        {
-            if row <= area.y {
-                top = top.saturating_sub(1);
-            } else if row + 1 >= area.bottom() {
-                top += 1;
-            } else {
-                continue;
+        let wish = match input::event(wait)? {
+            Some(Happened::Key(key)) if key.is_press() => reader.press(key),
+            Some(Happened::Mouse(mouse)) => reader.point(mouse),
+            None => {
+                reader.pull();
+                Wish::Read
             }
-            top = top.min(rows.len().saturating_sub(height));
-            if let Some(at) = nearest(&rows, row_at(row, top)) {
-                cursor = at;
+            _ => Wish::Read,
+        };
+        match wish {
+            Wish::Read => {}
+            Wish::Copy => reader.copy()?,
+            Wish::Leave => return Ok(()),
+        }
+    }
+}
+
+/// What a key or the mouse asks for.
+enum Wish {
+    Read,
+    Copy,
+    Leave,
+}
+
+struct Reader<'texts> {
+    project: String,
+    texts: &'texts Texts,
+    parts: Vec<Part>,
+    /// The parts as they stand on a screen this wide.
+    rows: Vec<(Line<'static>, Owner)>,
+    width: u16,
+    /// Where the text is, and its first row that is seen.
+    area: Rect,
+    top: usize,
+    /// What is chosen goes from the one to the other, whichever is the first.
+    anchor: usize,
+    cursor: usize,
+    /// The row of the mouse while its button is held.
+    held: Option<u16>,
+    note: Option<String>,
+}
+
+impl<'texts> Reader<'texts> {
+    /// A talk is read from its end.
+    fn new(project: String, parts: Vec<Part>, texts: &'texts Texts) -> Self {
+        let last = parts.len() - 1;
+
+        Self {
+            project,
+            texts,
+            parts,
+            rows: Vec::new(),
+            width: 0,
+            area: Rect::ZERO,
+            top: usize::MAX,
+            anchor: last,
+            cursor: last,
+            held: None,
+            note: None,
+        }
+    }
+
+    fn fit_to(&mut self, width: u16) {
+        if self.width != width {
+            self.width = width;
+            let inside = usize::from(width.saturating_sub(BESIDE));
+            self.rows = lay_out(&self.parts, inside, self.texts);
+        }
+    }
+
+    fn chosen(&self) -> RangeInclusive<usize> {
+        self.cursor.min(self.anchor)..=self.cursor.max(self.anchor)
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let texts = self.texts;
+        let [head, middle, bottom] = screen(frame, 2);
+        self.area = middle;
+        self.scroll_to(self.top);
+        let says = match &self.note {
+            Some(note) => Span::styled(note.clone(), bold(MINT)),
+            None => Span::styled(texts.copy_hint, color(CREAM)),
+        };
+        let project = Span::styled(format!("  {}   ", self.project), bold(SKIN));
+        frame.render_widget(Line::from(vec![project, says]), head);
+
+        let inside = usize::from(middle.width.saturating_sub(4));
+        let chosen = self.chosen();
+        let rows = self.rows.iter().skip(self.top).take(self.height());
+        let rows = rows.map(|(line, owner)| {
+            let is_chosen = matches!(owner, Owner::Part(at) if chosen.contains(at));
+            let mut spans = vec![Span::raw("  "), look::mark(is_chosen)];
+            spans.extend(line.spans.iter().cloned());
+            look::spread(spans, Span::raw(""), inside, is_chosen)
+        });
+        frame.render_widget(Paragraph::new(rows.collect::<Vec<_>>()), middle);
+
+        let keys = [
+            format!("↑↓ {}", texts.choose),
+            format!("Shift+↑↓ {}", texts.more),
+            format!("Enter {}", texts.copy.to_lowercase()),
+            format!("A {}", texts.whole_message),
+            texts.back.to_owned(),
+        ];
+        input::keys(frame, bottom, &keys.each_ref().map(String::as_str));
+    }
+
+    fn height(&self) -> usize {
+        self.area.height.into()
+    }
+
+    fn scroll_to(&mut self, top: usize) {
+        self.top = top.min(self.rows.len().saturating_sub(self.height()));
+    }
+
+    fn press(&mut self, key: KeyEvent) -> Wish {
+        self.note = None;
+        let last = self.parts.len() - 1;
+        let to = match key.code {
+            KeyCode::Up => self.cursor.saturating_sub(1),
+            KeyCode::Down => (self.cursor + 1).min(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            KeyCode::PageUp => {
+                self.scroll_to(self.top.saturating_sub(self.height()));
+                return Wish::Read;
             }
-            continue;
-        }
-        let mut is_ready = false;
-        match happened {
-            Some(Happened::Key(key)) if key.is_press() => {
-                note = None;
-                let is_more = key.modifiers.contains(KeyModifiers::SHIFT);
-                let was = cursor;
-                match key.code {
-                    KeyCode::Esc => return Ok(()),
-                    KeyCode::Up => cursor = cursor.saturating_sub(1),
-                    KeyCode::Down => cursor = (cursor + 1).min(last),
-                    KeyCode::Home => cursor = 0,
-                    KeyCode::End => cursor = last,
-                    KeyCode::PageUp => top = top.saturating_sub(height),
-                    KeyCode::PageDown => top += height,
-                    KeyCode::Enter => is_ready = true,
-                    KeyCode::Char(letter) => match input::latin(letter) {
-                        'a' | 'A' => {
-                            (anchor, cursor) = of_message(&parts, parts[cursor].message);
-                            is_ready = true;
-                        }
-                        'c' => is_ready = true,
-                        'q' => return Ok(()),
-                        _ => {}
-                    },
-                    _ => {}
-                }
-                if cursor != was {
-                    if !is_more {
-                        anchor = cursor;
-                    }
-                    top = in_sight(&rows, cursor, top, height);
-                }
+            KeyCode::PageDown => {
+                self.scroll_to(self.top + self.height());
+                return Wish::Read;
             }
-            Some(Happened::Mouse(mouse)) => match mouse.kind {
-                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                    let is_up = mouse.kind == MouseEventKind::ScrollUp;
-                    top = if is_up {
-                        top.saturating_sub(3)
-                    } else {
-                        top + 3
-                    };
-                    top = top.min(rows.len().saturating_sub(height));
-                    if held.is_some()
-                        && let Some(at) = nearest(&rows, row_at(mouse.row, top))
-                    {
-                        cursor = at;
-                    }
-                }
-                MouseEventKind::Down(MouseButton::Left)
-                    if area.contains((mouse.column, mouse.row).into()) =>
-                {
-                    note = None;
-                    let row = row_at(mouse.row, top);
-                    if let Some((_, Owner::Message(message))) = rows.get(row) {
-                        (anchor, cursor) = of_message(&parts, *message);
-                        is_ready = true;
-                    } else if let Some(at) = nearest(&rows, row) {
-                        (anchor, cursor) = (at, at);
-                        held = Some((mouse.column, mouse.row));
-                    }
-                }
-                MouseEventKind::Down(MouseButton::Left) => {
-                    match input::click((mouse.column, mouse.row).into()) {
-                        Some(input::Input::Key(KeyCode::Esc)) => return Ok(()),
-                        Some(input::Input::Key(KeyCode::Enter)) => is_ready = true,
-                        Some(input::Input::Key(KeyCode::Char('a'))) => {
-                            (anchor, cursor) = of_message(&parts, parts[cursor].message);
-                            is_ready = true;
-                        }
-                        _ => {}
-                    }
-                }
-                MouseEventKind::Drag(MouseButton::Left) if held.is_some() => {
-                    held = Some((mouse.column, mouse.row));
-                    if let Some(at) = nearest(&rows, row_at(mouse.row, top)) {
-                        cursor = at;
-                    }
-                }
-                MouseEventKind::Up(MouseButton::Left) => is_ready = held.take().is_some(),
-                _ => {}
-            },
-            _ => {}
+            KeyCode::Enter => return Wish::Copy,
+            KeyCode::Esc => return Wish::Leave,
+            KeyCode::Char(letter) => {
+                return match input::latin(letter) {
+                    'a' | 'A' => self.copy_message(self.parts[self.cursor].message),
+                    'c' => Wish::Copy,
+                    'q' => Wish::Leave,
+                    _ => Wish::Read,
+                };
+            }
+            _ => return Wish::Read,
+        };
+        if to != self.cursor {
+            self.cursor = to;
+            if !key.modifiers.contains(KeyModifiers::SHIFT) {
+                self.anchor = to;
+            }
+            self.top = in_sight(&self.rows, to, self.top, self.height());
         }
-        if is_ready {
-            let text = chosen_text(&parts, cursor.min(anchor)..=cursor.max(anchor));
-            clipboard::put(&text)?;
-            note = Some(format!(
-                "✓ {} · {}: {}",
-                texts.copied,
-                texts.rows,
-                text.lines().count()
-            ));
+
+        Wish::Read
+    }
+
+    fn point(&mut self, mouse: MouseEvent) -> Wish {
+        const WHEEL: usize = 3;
+
+        let place = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.scroll_to(self.top.saturating_sub(WHEEL)),
+            MouseEventKind::ScrollDown => self.scroll_to(self.top + WHEEL),
+            MouseEventKind::Down(MouseButton::Left) if self.area.contains(place) => {
+                return self.take_hold(mouse.row);
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                return match input::click(place) {
+                    Some(Input::Key(KeyCode::Esc)) => Wish::Leave,
+                    Some(Input::Key(KeyCode::Enter)) => Wish::Copy,
+                    Some(Input::Key(KeyCode::Char('a'))) => {
+                        self.copy_message(self.parts[self.cursor].message)
+                    }
+                    _ => Wish::Read,
+                };
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.held.is_some() => {
+                self.held = Some(mouse.row);
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.held.take().is_some() => {
+                return Wish::Copy;
+            }
+            _ => return Wish::Read,
         }
+        if self.held.is_some() {
+            self.reach(mouse.row);
+        }
+
+        Wish::Read
+    }
+
+    /// The name over a message is all of it; from any other row one begins to choose.
+    fn take_hold(&mut self, row: u16) -> Wish {
+        self.note = None;
+        let at = self.row_at(row);
+        if let Some((_, Owner::Message(message))) = self.rows.get(at) {
+            return self.copy_message(*message);
+        }
+        if let Some(part) = nearest(&self.rows, at) {
+            (self.anchor, self.cursor) = (part, part);
+            self.held = Some(row);
+        }
+
+        Wish::Read
+    }
+
+    /// Pulled over the edge, the text goes on as long as the button is held.
+    fn pull(&mut self) {
+        let Some(row) = self.held else { return };
+        if row <= self.area.y {
+            self.scroll_to(self.top.saturating_sub(1));
+        } else if row + 1 >= self.area.bottom() {
+            self.scroll_to(self.top + 1);
+        } else {
+            return;
+        }
+        self.reach(row);
+    }
+
+    /// What is chosen goes as far as this row of the screen.
+    fn reach(&mut self, row: u16) {
+        if let Some(part) = nearest(&self.rows, self.row_at(row)) {
+            self.cursor = part;
+        }
+    }
+
+    fn row_at(&self, row: u16) -> usize {
+        let last = self.area.bottom().saturating_sub(1);
+
+        self.top + usize::from(row.clamp(self.area.y, last) - self.area.y)
+    }
+
+    fn copy_message(&mut self, message: usize) -> Wish {
+        (self.anchor, self.cursor) = of_message(&self.parts, message);
+
+        Wish::Copy
+    }
+
+    fn copy(&mut self) -> io::Result<()> {
+        let text = chosen_text(&self.parts, self.chosen());
+        clipboard::put(&text)?;
+        let count = text.lines().count();
+        self.note = Some(format!(
+            "✓ {} · {}: {count}",
+            self.texts.copied, self.texts.rows
+        ));
+
+        Ok(())
     }
 }
 

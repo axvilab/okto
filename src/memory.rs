@@ -2,8 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
-use std::fs::{self, File, Permissions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -153,39 +152,30 @@ impl Memory {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut at = read_to(&transaction, account, &session)?;
-        let mut reader = BufReader::new(File::open(path)?);
-        reader.seek(SeekFrom::Start(at))?;
+        let from = read_to(&transaction, account, &session)?;
         let mut learned = 0;
-        let mut line = Vec::new();
-
-        while reader.read_until(b'\n', &mut line)? > 0 {
-            // The last line may still be on its way: it waits for the next time
-            if line.last() != Some(&b'\n') {
-                break;
-            }
-            at += line.len() as u64;
-            if let Some((said_at, is_mine, text)) = message(&line) {
-                // A talk carried over to another account says the same there once more
-                let is_new = transaction.execute(
-                    "INSERT INTO messages (account, session, project, at, is_mine, text)
-                     SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (
-                         SELECT 1 FROM messages WHERE session = ?2 AND at = ?4 AND text = ?6 AND account != ?1
-                     )",
-                    params![account, session, project, said_at, is_mine, text],
-                )?;
-                if is_new == 0 {
-                    line.clear();
-                    continue;
-                }
+        let at = session::new_lines(path, from, |line| {
+            let Some((said_at, is_mine, text)) = message(line) else {
+                return Ok(());
+            };
+            // A talk carried over to another account says the same there once more
+            let is_new = transaction.execute(
+                "INSERT INTO messages (account, session, project, at, is_mine, text)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (
+                     SELECT 1 FROM messages WHERE session = ?2 AND at = ?4 AND text = ?6 AND account != ?1
+                 )",
+                params![account, session, project, said_at, is_mine, text],
+            )?;
+            if is_new > 0 {
                 transaction.execute(
                     "INSERT INTO words (rowid, sound) VALUES (last_insert_rowid(), ?1)",
                     [sound(&text)],
                 )?;
                 learned += 1;
             }
-            line.clear();
-        }
+
+            Ok(())
+        })?;
         transaction.execute(
             "INSERT INTO transcripts VALUES (?1, ?2, ?3) ON CONFLICT (account, session) DO UPDATE SET read_to = ?3",
             params![account, session, i64::try_from(at)?],

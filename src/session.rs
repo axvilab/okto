@@ -1,9 +1,13 @@
 //! Reads Claude Code's own files: which sessions there are, what each one last said, which run now.
 
 use std::collections::HashMap;
+use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::num::NonZero;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
@@ -113,25 +117,69 @@ struct Transcript {
 }
 
 impl Transcripts {
-    fn read(&mut self, path: &Path) -> io::Result<&Transcript> {
-        let file = fs::metadata(path)?;
-        let (length, changed) = (file.len(), file.modified()?);
-        let is_same = self
-            .0
-            .get(path)
-            .is_some_and(|known| known.length == length && known.changed == changed);
-        if !is_same {
-            let read = Transcript {
-                length,
-                changed,
-                said: said(&tail(path, TAIL)?),
-                cwd: beginning(path)?.unwrap_or_default(),
-            };
-            self.0.insert(path.to_owned(), read);
+    /// Reads those that have changed. There may be dozens of megabytes of them, so all processor cores help.
+    fn renew(&mut self, paths: &[PathBuf]) -> io::Result<()> {
+        let mut changed = Vec::new();
+        for path in paths {
+            let file = fs::metadata(path)?;
+            let now = (file.len(), file.modified()?);
+            let known = self.0.get(path).map(|known| (known.length, known.changed));
+            if known != Some(now) {
+                changed.push((path, now));
+            }
         }
 
-        Ok(&self.0[path])
+        let cores = thread::available_parallelism().map_or(1, NonZero::get);
+        let share = changed.len().div_ceil(cores).max(1);
+        let read = thread::scope(|scope| {
+            let shares: Vec<_> = changed
+                .chunks(share)
+                .map(|share| scope.spawn(|| share.iter().map(Transcript::read).collect()))
+                .collect();
+            shares
+                .into_iter()
+                .map(|share| share.join().unwrap_or_else(|panic| resume_unwind(panic)))
+                .collect::<io::Result<Vec<Vec<_>>>>()
+        })?;
+        self.0.extend(read.into_iter().flatten());
+
+        Ok(())
     }
+}
+
+impl Transcript {
+    fn read(
+        (path, (length, changed)): &(&PathBuf, (u64, SystemTime)),
+    ) -> io::Result<(PathBuf, Self)> {
+        let read = Self {
+            length: *length,
+            changed: *changed,
+            said: said(&tail(path, TAIL)?),
+            cwd: beginning(path)?.unwrap_or_default(),
+        };
+
+        Ok(((*path).clone(), read))
+    }
+}
+
+/// Gives what was written to a transcript since the byte `from`, line by line, and tells where to begin the next time.
+/// The last line may still be on its way: it waits.
+pub fn new_lines(
+    path: &Path,
+    from: u64,
+    mut take: impl FnMut(&[u8]) -> Result<(), Box<dyn Error>>,
+) -> Result<u64, Box<dyn Error>> {
+    let mut reader = BufReader::with_capacity(1 << 20, File::open(path)?);
+    reader.seek(SeekFrom::Start(from))?;
+    let mut read_to = from;
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? > 0 && line.last() == Some(&b'\n') {
+        read_to += line.len() as u64;
+        take(&line)?;
+        line.clear();
+    }
+
+    Ok(read_to)
 }
 
 /// The sessions of an account (`~/.claude`) changed within `age`, the latest first.
@@ -141,8 +189,7 @@ pub fn recent(
     known: &mut Transcripts,
 ) -> io::Result<Vec<Session>> {
     let running = running(&account.folder);
-    let mut sessions = Vec::new();
-
+    let mut paths = Vec::new();
     for path in transcripts(&account.folder)? {
         // One that is open is there however long nobody spoke in it
         let is_open = path
@@ -155,21 +202,26 @@ pub fn recent(
                 .unwrap_or_default()
                 <= age
         {
-            sessions.push(read(&path, account, &running, known)?);
+            paths.push(path);
         }
     }
+    known.renew(&paths)?;
+
+    let mut sessions: Vec<_> = paths
+        .iter()
+        .map(|path| session(path, &known.0[path], account, &running))
+        .collect();
     sessions.sort_by_key(|session| std::cmp::Reverse(session.changed));
 
     Ok(sessions)
 }
 
-fn read(
+fn session(
     path: &Path,
+    transcript: &Transcript,
     account: &Account,
     running: &HashMap<String, (State, bool)>,
-    known: &mut Transcripts,
-) -> io::Result<Session> {
-    let transcript = known.read(path)?;
+) -> Session {
     let mut said = transcript.said.clone();
     let id = path
         .file_stem()
@@ -190,7 +242,7 @@ fn read(
         said.question = asked_for(account, &id).or(said.question);
     }
 
-    Ok(Session {
+    Session {
         title: said.title.clone().or_else(|| first_words(&said)),
         cwd: transcript.cwd.clone(),
         state,
@@ -201,7 +253,7 @@ fn read(
         account: account.clone(),
         id,
         said,
-    })
+    }
 }
 
 /// What a talk of the background waits for, in Claude Code's words: `approve Bash: mkdir photos`.
@@ -236,12 +288,18 @@ fn first_words(said: &Said) -> Option<String> {
 
 /// One session of an account, however old.
 pub fn one(account: &Account, id: &str) -> io::Result<Option<Session>> {
-    transcript(account, id)?
-        .map(|path| {
-            let running = running(&account.folder);
-            read(&path, account, &running, &mut Transcripts::default())
-        })
-        .transpose()
+    let Some(path) = transcript(account, id)? else {
+        return Ok(None);
+    };
+    let mut known = Transcripts::default();
+    known.renew(std::slice::from_ref(&path))?;
+
+    Ok(Some(session(
+        &path,
+        &known.0[&path],
+        account,
+        &running(&account.folder),
+    )))
 }
 
 /// A talk in somebody else's window can't be entered a second time.

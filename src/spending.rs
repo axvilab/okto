@@ -1,8 +1,7 @@
 //! What the talks would cost at API prices. The numbers stay after Claude Code deletes a transcript; no words are kept.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -121,26 +120,17 @@ impl Spending {
                 |row| row.get(0),
             )
             .optional()?;
-        let mut at = u64::try_from(known.unwrap_or(0))?;
-        if fs::metadata(path)?.len() <= at {
+        let from = u64::try_from(known.unwrap_or(0))?;
+        if fs::metadata(path)?.len() <= from {
             return Ok(());
         }
 
         let start = session::beginning(path)?.unwrap_or_default();
         let session = session_of(path);
         let mut projects = HashMap::new();
-        let mut reader = BufReader::with_capacity(1 << 20, File::open(path)?);
-        reader.seek(SeekFrom::Start(at))?;
         let transaction = self.connection.transaction()?;
-        let mut line = Vec::new();
-
-        while reader.read_until(b'\n', &mut line)? > 0 {
-            // The last line may still be on its way: it waits for the next time
-            if line.last() != Some(&b'\n') {
-                break;
-            }
-            at += line.len() as u64;
-            if let Some(answer) = answer(&line) {
+        let at = session::new_lines(path, from, |line| {
+            if let Some(answer) = answer(line) {
                 let folder = answer.cwd.unwrap_or_else(|| start.clone());
                 let project = projects
                     .entry(folder)
@@ -164,8 +154,9 @@ impl Spending {
                     ],
                 )?;
             }
-            line.clear();
-        }
+
+            Ok(())
+        })?;
         transaction.execute(
             "INSERT INTO read_files VALUES (?1, ?2) ON CONFLICT (path) DO UPDATE SET read_to = excluded.read_to",
             params![name, i64::try_from(at)?],
